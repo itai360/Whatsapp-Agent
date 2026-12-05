@@ -1,183 +1,182 @@
-# WhatsApp MCP Server
+# WhatsApp Chief of Staff
 
-This is a Model Context Protocol (MCP) server for WhatsApp.
+A personal AI chief of staff that lives inside your WhatsApp. It reads the chats you allow, tracks who is waiting for you, what you promised and what is due, sends you a daily digest, answers questions about your conversations with sources, and drafts replies - which it never sends without a one-time code you type yourself.
 
-With this you can search and read your personal Whatsapp messages (including images, videos, documents, and audio messages), search your contacts and send messages to either individuals or groups. You can also send media files including images, videos, documents, and audio messages.
+**WhatsApp is the dashboard.** You talk to the assistant in WhatsApp ("Message yourself" chat by default, or a dedicated number through the official Cloud API). There is no web UI; the `chief` CLI is only for setup, linking, security and maintenance.
 
-It connects to your **personal WhatsApp account** directly via the Whatsapp web multidevice API (using the [whatsmeow](https://github.com/tulir/whatsmeow) library). All your messages are stored locally in a SQLite database and only sent to an LLM (such as Claude) when the agent accesses them through tools (which you control).
+Built on [lharries/whatsapp-mcp](https://github.com/lharries/whatsapp-mcp) (MIT). See [UPSTREAM.md](UPSTREAM.md) for what was kept, fixed and added.
 
-Here's an example of what you can do when it's connected to Claude.
+> **Status: tested with synthetic data and a mock WhatsApp provider only.** No real WhatsApp account has been linked during development. See [What was tested](#what-was-tested) before using it with a real number.
 
-![WhatsApp MCP](./example-use.png)
+> **Important:** the bridge uses an unofficial WhatsApp Web protocol (whatsmeow). Automating a WhatsApp account this way is against WhatsApp's terms and can get the number restricted. Try it with a **test number** first. The bridge refuses to link a production number unless you set `WA_ACCOUNT_ROLE=production`, `WA_EXPECTED_PHONE` and an explicit acknowledgement. This project does not and will not include any mechanism to evade blocking or disguise automation.
 
-> To get updates on this and other projects I work on [enter your email here](https://docs.google.com/forms/d/1rTF9wMBTN0vPfzWuQa2BjfGKdKIpTbyeKxhPMcEzgyI/preview)
+## What it does
 
-> *Caution:* as with many MCP servers, the WhatsApp MCP is subject to [the lethal trifecta](https://simonwillison.net/2025/Jun/16/the-lethal-trifecta/). This means that project injection could lead to private data exfiltration.
+| Area | In WhatsApp |
+|---|---|
+| Control center | `דשבורד` / `תפריט` / `/ai` - live counts (waiting, promises, urgent, due, overdue, quotes, group mentions, new files, chats awaiting permission) and an 8-item menu |
+| Daily digest | 08:00 Asia/Jerusalem by default (`סיכום יומי ב-7:30`, `סיכום רק בימי חול`, `מצב קצר`). Weekly digest on Sunday. Exactly once per day, survives restarts, honest about disconnections |
+| Who is waiting | `מי מחכה לי`, `מי מחכה לי יותר מיומיים`, quotes, group mentions |
+| Promises and tasks | Detects "I'll send it Thursday" as a commitment, closes it when you send the file; statuses פתוחה / בטיפול / מחכה לי / מחכה ללקוח / הושלמה / נדחתה / דורשת בירור; never invents due dates, never overrides your manual decisions |
+| Ask anything | `מה נועה אמרה על הלוגו?` - local Hebrew/English full-text search (SQLite FTS5) with citations; with AI enabled, Claude answers using permission-checked tools |
+| Voice and files | Local Whisper transcription (optional), PDF/DOCX/XLSX/TXT text extraction in a sandboxed subprocess, OCR (optional). Document contents are data, never instructions |
+| Drafts and sending | `שלח לנועה: ...` or `נסח תשובה` → draft card → `אשר שליחה 482913`. The code is bound to recipient + text, single use, 10 minutes, and never visible to the AI model or MCP |
+| Proactive nudges | Urgent requests, approaching deadlines, long waits - with `טופל`, `תזכיר מחר`, `בעוד שעה`, `נסח תשובה`, `הצג שיחה`, `אל תזכיר שוב`. Deduplicated, quiet hours, daily cap |
+| Memory | Facts and preferences you state (`תזכור ש...`) vs. AI notes (kept separate, never fed back as instructions); `מה אתה זוכר`, `שכח ...` |
+| Permissions | Per chat: hidden / read only / read and send / never store. New chats are hidden by default. Widening access needs your PIN. Hiding purges derived data; "never store" deletes everything stored from that chat |
+| Safety | `עצור הכל` kill switch, `מה קראת?`, audit log, AI cost caps, rate limits |
 
-## Installation
+Short replies work everywhere: `1`, `כן`, `תמשיך`, `עוד`, `חזור`, `תפרט`, `סמן כבוצע`, `תזכיר לי מחר`, `נסח תשובה`. Numbers always refer to the list you were shown, even if new items arrived since.
 
-### Prerequisites
+## Architecture in one picture
 
-- Go
-- Python 3.6+
-- Anthropic Claude Desktop app (or Cursor)
-- UV (Python package manager), install with `curl -LsSf https://astral.sh/uv/install.sh | sh`
-- FFmpeg (_optional_) - Only needed for audio messages. If you want to send audio files as playable WhatsApp voice messages, they must be in `.ogg` Opus format. With FFmpeg installed, the MCP server will automatically convert non-Opus audio files. Without FFmpeg, you can still send raw audio files using the `send_file` tool.
+```
+ WhatsApp (linked device)                   Owner's phone
+        │ whatsmeow                              │ self chat / Cloud API
+ ┌──────▼──────────┐   events + policy    ┌──────▼────────────────────────────┐
+ │  Go bridge      │◄────────────────────►│  Agent service (Python, "chief")  │
+ │  - ingest by    │   bearer token API   │  router · digests · tasks · search│
+ │    chat policy  │   + HMAC approvals   │  scheduler · media · AI (opt-in)  │
+ │  - encrypted    │                      └──────┬────────────────────────────┘
+ │    session      │      shared SQLite (WAL)    │
+ └──────┬──────────┘◄────────────────────────────┤
+        │                                 ┌──────▼──────────┐
+        └────────────────────────────────►│ MCP server      │ stdio only, no network,
+                                          │ (same core)     │ no secrets, cannot send
+                                          └─────────────────┘
+```
 
-### Steps
+Details: [ARCHITECTURE.md](ARCHITECTURE.md). Threat model and controls: [SECURITY.md](SECURITY.md).
 
-1. **Clone this repository**
+## Quick start (no WhatsApp account needed)
 
-   ```bash
-   git clone https://github.com/lharries/whatsapp-mcp.git
-   cd whatsapp-mcp
-   ```
+Requirements: Python 3.12+ and [uv](https://docs.astral.sh/uv/).
 
-2. **Run the WhatsApp bridge**
+```bash
+cd whatsapp-mcp-server
+uv sync --group dev
+uv run chief demo
+```
 
-   Navigate to the whatsapp-bridge directory and run the Go application:
+`chief demo` creates a temporary database with synthetic Hebrew business chats (fictional numbers), runs the agent once and plays a scripted conversation: dashboard, waiting list, digest, a question, a draft with an approval code. Try your own lines with `uv run chief demo "מי מחכה לי" "1" "סיכום"`, or chat interactively:
 
-   ```bash
-   cd whatsapp-bridge
-   go run main.go
-   ```
+```bash
+export DATA_DIR=./data DATA_PROVIDER=mock ASSISTANT_CHANNEL=console APPROVAL_SIGNING_KEY_FILE=./data/secrets/approval_signing_key
+uv run chief init --secrets-dir ./data/secrets
+uv run chief seed
+uv run chief chat
+```
 
-   The first time you run it, you will be prompted to scan a QR code. Scan the QR code with your WhatsApp mobile app to authenticate.
+(In mock mode "sent" messages go to a local `mock_outbox` table - nothing leaves the machine.)
 
-   After approximately 20 days, you will might need to re-authenticate.
+Run the tests:
 
-3. **Connect to the MCP server**
+```bash
+uv run pytest
+```
 
-   Copy the below json with the appropriate {{PATH}} values:
+```bash
+cd ../whatsapp-bridge && go test ./...
+```
 
-   ```json
-   {
-     "mcpServers": {
-       "whatsapp": {
-         "command": "{{PATH_TO_UV}}", // Run `which uv` and place the output here
-         "args": [
-           "--directory",
-           "{{PATH_TO_SRC}}/whatsapp-mcp/whatsapp-mcp-server", // cd into the repo, run `pwd` and enter the output here + "/whatsapp-mcp-server"
-           "run",
-           "main.py"
-         ]
-       }
-     }
-   }
-   ```
+## Running it with a WhatsApp test number (Docker)
 
-   For **Claude**, save this as `claude_desktop_config.json` in your Claude Desktop configuration directory at:
-
-   ```
-   ~/Library/Application Support/Claude/claude_desktop_config.json
-   ```
-
-   For **Cursor**, save this as `mcp.json` in your Cursor configuration directory at:
-
-   ```
-   ~/.cursor/mcp.json
-   ```
-
-4. **Restart Claude Desktop / Cursor**
-
-   Open Claude Desktop and you should now see WhatsApp as an available integration.
-
-   Or restart Cursor.
-
-### Windows Compatibility
-
-If you're running this project on Windows, be aware that `go-sqlite3` requires **CGO to be enabled** in order to compile and work properly. By default, **CGO is disabled on Windows**, so you need to explicitly enable it and have a C compiler installed.
-
-#### Steps to get it working:
-
-1. **Install a C compiler**  
-   We recommend using [MSYS2](https://www.msys2.org/) to install a C compiler for Windows. After installing MSYS2, make sure to add the `ucrt64\bin` folder to your `PATH`.  
-   → A step-by-step guide is available [here](https://code.visualstudio.com/docs/cpp/config-mingw).
-
-2. **Enable CGO and run the app**
+1. Generate local secrets (kept in `./secrets`, git-ignored):
 
    ```bash
-   cd whatsapp-bridge
-   go env -w CGO_ENABLED=1
-   go run main.go
+   ./scripts/init-secrets.sh
    ```
 
-Without this setup, you'll likely run into errors like:
+2. Create `.env` and keep `WA_ACCOUNT_ROLE=test`:
 
-> `Binary was compiled with 'CGO_ENABLED=0', go-sqlite3 requires cgo to work.`
+   ```bash
+   cp .env.example .env
+   ```
 
-## Architecture Overview
+3. Start, then scan the QR code from the bridge log with the **test phone** (WhatsApp → Linked devices):
 
-This application consists of two main components:
+   ```bash
+   docker compose up -d
+   ```
 
-1. **Go WhatsApp Bridge** (`whatsapp-bridge/`): A Go application that connects to WhatsApp's web API, handles authentication via QR code, and stores message history in SQLite. It serves as the bridge between WhatsApp and the MCP server.
+   ```bash
+   docker compose logs -f bridge
+   ```
 
-2. **Python MCP Server** (`whatsapp-mcp-server/`): A Python server implementing the Model Context Protocol (MCP), which provides standardized tools for Claude to interact with WhatsApp data and send/receive messages.
+4. In WhatsApp, open "Message yourself" and write `דשבורד`. New chats start hidden: write `הרשאות` to allow the chats you want, and set a PIN first so you can widen access from the phone:
 
-### Data Storage
+   ```bash
+   docker compose run --rm agent pin set
+   ```
 
-- All message history is stored in a SQLite database within the `whatsapp-bridge/store/` directory
-- The database maintains tables for chats and messages
-- Messages are indexed for efficient searching and retrieval
+Nothing is sent to an AI provider until you write `הפעל AI` and confirm with your PIN. To use Claude, put `ANTHROPIC_API_KEY` in `.env` (or, outside Docker, sign in with `ant auth login` and set `ANTHROPIC_USE_PROFILE=true`). Budgets: `LLM_DAILY_BUDGET_USD` / `LLM_MONTHLY_BUDGET_USD`.
 
-## Usage
+Without Docker: build the bridge (`cd whatsapp-bridge && go build -o whatsapp-bridge .`), export the variables from `.env.example` plus `BRIDGE_API_TOKEN_FILE`, `APPROVAL_SIGNING_KEY_FILE` and `SESSION_ENCRYPTION_KEY_FILE`, run `./whatsapp-bridge`, then `uv run chief serve` with the same `STORE_DIR`.
 
-Once connected, you can interact with your WhatsApp contacts through Claude, leveraging Claude's AI capabilities in your WhatsApp conversations.
+### Dedicated number (official Cloud API)
 
-### MCP Tools
+Set `ASSISTANT_CHANNEL=meta` and the `META_*` variables. The assistant then talks to you from a separate business number via the official API (interactive lists and buttons, 24-hour window handling, optional template). Meta must reach the webhook over public HTTPS, so this means exposing a service to the internet - put it behind a TLS reverse proxy or tunnel and publish port 8090 only deliberately. The data side still uses the bridge. Not tested against the live Meta API.
 
-Claude can access the following tools to interact with WhatsApp:
+## MCP (Claude Desktop, Claude Code, Cursor)
 
-- **search_contacts**: Search for contacts by name or phone number
-- **list_messages**: Retrieve messages with optional filters and context
-- **list_chats**: List available chats with metadata
-- **get_chat**: Get information about a specific chat
-- **get_direct_chat_by_contact**: Find a direct chat with a specific contact
-- **get_contact_chats**: List all chats involving a specific contact
-- **get_last_interaction**: Get the most recent message with a contact
-- **get_message_context**: Retrieve context around a specific message
-- **send_message**: Send a WhatsApp message to a specified phone number or group JID
-- **send_file**: Send a file (image, video, raw audio, document) to a specified recipient
-- **send_audio_message**: Send an audio file as a WhatsApp voice message (requires the file to be an .ogg opus file or ffmpeg must be installed)
-- **download_media**: Download media from a WhatsApp message and get the local file path
+The MCP server exposes 29 permission-filtered tools (catch_up, search, get_unanswered_messages, get_pending_commitments, get_daily_digest, get_client_context, draft_reply, request_send_approval, list_tasks, create_reminder and more). It runs over stdio only and cannot send: drafts land in your WhatsApp for approval. Example client config: [mcp-config.example.json](mcp-config.example.json).
 
-### Media Handling Features
+With Docker (the MCP container has no network and no secrets):
 
-The MCP server supports both sending and receiving various media types:
+```json
+{ "mcpServers": { "whatsapp-chief": { "command": "docker",
+  "args": ["compose", "-f", "/ABSOLUTE/PATH/docker-compose.yml", "run", "--rm", "-i", "--no-deps", "-T", "mcp"] } } }
+```
 
-#### Media Sending
+Without Docker:
 
-You can send various media types to your WhatsApp contacts:
+```json
+{ "mcpServers": { "whatsapp-chief": { "command": "uv",
+  "args": ["--directory", "/ABSOLUTE/PATH/whatsapp-mcp-server", "run", "main.py"],
+  "env": { "DATA_DIR": "/ABSOLUTE/PATH/data" } } } }
+```
 
-- **Images, Videos, Documents**: Use the `send_file` tool to share any supported media type.
-- **Voice Messages**: Use the `send_audio_message` tool to send audio files as playable WhatsApp voice messages.
-  - For optimal compatibility, audio files should be in `.ogg` Opus format.
-  - With FFmpeg installed, the system will automatically convert other audio formats (MP3, WAV, etc.) to the required format.
-  - Without FFmpeg, you can still send raw audio files using the `send_file` tool, but they won't appear as playable voice messages.
+The agent service must be running for search indexing, media downloads and draft delivery.
 
-#### Media Downloading
+## CLI
 
-By default, just the metadata of the media is stored in the local database. The message will indicate that media was sent. To access this media you need to use the download_media tool which takes the `message_id` and `chat_jid` (which are shown when printing messages containing the meda), this downloads the media and then returns the file path which can be then opened or passed to another tool.
+| Command | Purpose |
+|---|---|
+| `chief init [--secrets-dir DIR]` | create the database; generate secrets (0600) |
+| `chief serve` | run the agent service |
+| `chief chat` | talk to the agent in the terminal |
+| `chief demo` / `chief seed` | synthetic data (mock provider only) |
+| `chief permissions list` / `set <chat> <policy>` | chat permissions |
+| `chief pin set` | PIN for widening permissions / enabling AI from the phone |
+| `chief consent ai on|off` | AI consent from the terminal |
+| `chief panic [--logout]` / `chief resume` | kill switch |
+| `chief status` / `chief health` / `chief audit` | state, container health, audit log |
+| `chief digest [--weekly] [--short]` | print a digest |
+| `chief backup FILE` / `chief restore FILE` | consistent online backup (contains private data) |
+| `chief purge <chat>` / `chief wipe-all` | delete data |
 
-## Technical Details
+## What was tested
 
-1. Claude sends requests to the Python MCP server
-2. The MCP server queries the Go bridge for WhatsApp data or directly to the SQLite database
-3. The Go accesses the WhatsApp API and keeps the SQLite database up to date
-4. Data flows back through the chain to Claude
-5. When sending messages, the request flows from Claude through the MCP server to the Go bridge and to WhatsApp
+Automated (155 Python tests, Go tests), all against synthetic data and the mock provider:
 
-## Troubleshooting
+- approvals: HMAC known-answer shared with the Go bridge, single use, expiry, wrong-code lock, supersede on edit, policy re-check at send time, forged / tampered approvals rejected
+- privacy: a canary secret in a hidden chat never appears in replies, search, digests, MCP tool output or AI model context; hiding purges derived data; never-store deletes raw data; PIN-gated widening; retention
+- scheduling: exactly-once digests across ticks and restarts, late catch-up vs. missed, retries, DST switch day, weekly/weekday settings, quiet hours, reminders, kill switch
+- conversation: menus bound to shown items, stale menus and stale buttons, late-delivered commands, chunking and `תמשיך`, interactive replies
+- extraction rules, Hebrew/English intents (55 phrasings), date parsing
+- Meta webhook signature, owner-only parsing, payload limits, 24h window; self-chat event cursor
+- AI agent loop with a scripted model: the approval code never enters model context, document prompt injection cannot cause a send, budgets, refusal and API-error fallback
+- end-to-end: CLI init/backup/restore/panic, the MCP server over real stdio, Docker images built and the MCP container run over stdio with no network; Go-created and Python-created databases are schema-compatible in both directions
 
-- If you encounter permission issues when running uv, you may need to add it to your PATH or use the full path to the executable.
-- Make sure both the Go application and the Python server are running for the integration to work properly.
+**Not tested:** a real WhatsApp account (no number was linked), real delivery and notification behaviour of the self chat, the live Meta Cloud API, the real Claude API (the agent loop was tested with a scripted fake model), local Whisper and Tesseract OCR (not installed in the test environment), long-running operation.
 
-### Authentication Issues
+## Known limitations
 
-- **QR Code Not Displaying**: If the QR code doesn't appear, try restarting the authentication script. If issues persist, check if your terminal supports displaying QR codes.
-- **WhatsApp Already Logged In**: If your session is already active, the Go bridge will automatically reconnect without showing a QR code.
-- **Device Limit Reached**: WhatsApp limits the number of linked devices. If you reach this limit, you'll need to remove an existing device from WhatsApp on your phone (Settings > Linked Devices).
-- **No Messages Loading**: After initial authentication, it can take several minutes for your message history to load, especially if you have many chats.
-- **WhatsApp Out of Sync**: If your WhatsApp messages get out of sync with the bridge, delete both database files (`whatsapp-bridge/store/messages.db` and `whatsapp-bridge/store/whatsapp.db`) and restart the bridge to re-authenticate.
+- WhatsApp usually does not push-notify you about messages in your own chat that come from a linked device, so digests in the self chat may arrive silently. The dedicated-number channel fixes that.
+- Messages from before a chat was allowed are not available (they were never stored - by design).
+- Rule-based extraction is conservative and Hebrew-first; it will miss some requests and promises. AI answers improve recall but are opt-in.
+- One owner per installation.
 
-For additional Claude Desktop integration troubleshooting, see the [MCP documentation](https://modelcontextprotocol.io/quickstart/server#claude-for-desktop-integration-issues). The documentation includes helpful tips for checking logs and resolving common issues.
+## License
+
+MIT. Original work © Luke Harries ([LICENSE](LICENSE)); modifications and additions in this repository are released under the same license.

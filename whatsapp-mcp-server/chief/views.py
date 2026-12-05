@@ -1,0 +1,304 @@
+"""WhatsApp-formatted screens: dashboard, lists, item details, digests.
+
+Every function returns (text, items). `items` become a numbered menu bound to
+the entities shown (chief.conversation.Menu), so replies like "2" act on the
+exact item that was displayed. Style: Hebrew, short lines, *bold*, the most
+important first, at most 5 items per section + "עוד".
+"""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+from .conversation import MenuItem
+from .extraction import short
+from .tasks import KIND_HE, PRIORITY_HE, STATUS_HE, Task
+from .timeutil import HEB_WEEKDAYS, fmt_age, fmt_when, heb_weekday_index, local_now, now_ts, start_of_local_day
+
+if TYPE_CHECKING:  # pragma: no cover
+    from .service import AgentService
+
+PAGE = 5
+SEP = "───────────"
+PRIO_ICON = {"urgent": " 🔥", "high": " ❗", "normal": "", "low": ""}
+
+MAIN_MENU = [
+    ("📰 מה חדש היום", "digest"),
+    ("⏳ מי מחכה לי", "waiting"),
+    ("✅ משימות והבטחות", "tasks"),
+    ("📅 דדליינים ותזכורות", "deadlines"),
+    ("🔎 חיפוש ושאלות", "search_help"),
+    ("📎 מסמכים וקבצים", "documents"),
+    ("✍️ טיוטות ושליחה", "drafts"),
+    ("⚙️ הגדרות והרשאות", "settings"),
+]
+
+
+def connection_line(svc: "AgentService") -> str:
+    st = svc.connection_status()
+    state = st.get("connection_state") or ("connected" if st.get("connected") else "unknown")
+    if st.get("kill_switch") or state == "killed":
+        return "🛑 *מצב חירום פעיל* - הסוכן מנותק מוואטסאפ"
+    if st.get("connected"):
+        line = "🟢 מחובר"
+        hs = st.get("history_sync_last_at")
+        if hs and str(hs).isdigit() and now_ts() - int(hs) < 3600:
+            line += " · ⚠️ סנכרון היסטוריה בתהליך - הנתונים עלולים להיות חלקיים"
+        return line
+    since = st.get("last_disconnected_at")
+    when = f" מאז {fmt_when(int(since), svc.tz)}" if since and str(since).isdigit() else ""
+    labels = {"logged_out": "התנתקת מהמכשיר המקושר - צריך לסרוק QR מחדש", "bridge_unreachable": "הגשר לא זמין",
+              "wrong_account": "חשבון לא צפוי - נחסם", "client_outdated": "גרסת הלקוח ישנה"}
+    return f"🔴 לא מחובר{when}" + (f" ({labels[state]})" if state in labels else "") + " - ייתכן שחסרות הודעות"
+
+
+def dashboard(svc: "AgentService") -> tuple[str, list[MenuItem]]:
+    c = svc.tasks.counts()
+    now = local_now(svc.tz)
+    day0 = start_of_local_day(svc.tz)
+    files_today = len(svc.store.documents(since=day0, limit=50))
+    mentions = svc.db.scalar(
+        f"SELECT COUNT(1) FROM messages m WHERE m.mentions_me = 1 AND m.ts >= ? AND {svc.perms.vis('m.chat_jid')}",
+        (day0 - 86400,), 0)
+    old_waiting = len(svc.tasks.list(kinds=("followup", "quote"), waiting_longer_than=2 * 86400))
+    lines = [
+        f"🤖 *מרכז שליטה* · יום {HEB_WEEKDAYS[heb_weekday_index(now)]} {now:%d/%m %H:%M}",
+        connection_line(svc),
+        "",
+        f"⏳ מחכים לך: *{c['waiting_on_me']}*" + (f" ({old_waiting} יותר מיומיים)" if old_waiting else ""),
+        f"🤝 הבטחות פתוחות: *{c['commitments']}*",
+        f"🔥 דחוף: *{c['urgent']}* · 📅 יעד ב-3 ימים: *{c['due_soon']}*" + (f" · ⚠️ באיחור: *{c['overdue']}*" if c["overdue"] else ""),
+        f"💰 הצעות מחיר: *{c['quotes']}* · 👥 אזכורים בקבוצות: *{mentions}*",
+        f"📎 קבצים חדשים היום: *{files_today}*",
+    ]
+    pending = svc.approvals.pending()
+    if pending:
+        lines.append(f"✍️ טיוטה ממתינה לאישור ל{pending.recipient_name or pending.recipient_jid}")
+    new_chats = svc.perms.count_new_chats()
+    if new_chats:
+        lines.append(f"🆕 צ'אטים ממתינים להרשאה: *{new_chats}*")
+    if not svc.llm.status()[0]:
+        lines.append("🧠 מצב AI: כבוי (עובד מקומית)")
+    lines += ["", *[f"{i}. {label}" for i, (label, _) in enumerate(MAIN_MENU, 1)], "", "השב מספר, או כתוב בחופשיות."]
+    items = [MenuItem(label, "view", {"view": view}) for label, view in MAIN_MENU]
+    return "\n".join(lines), items
+
+
+def help_text() -> str:
+    return "\n".join([
+        "🤖 *מה אפשר לבקש ממני*",
+        "• *דשבורד* / *תפריט* - מרכז שליטה",
+        "• *סיכום* - מה חדש היום · *סיכום שבועי*",
+        "• *מי מחכה לי* (גם: יותר מיומיים)",
+        "• *משימות* / *משימות דחופות* / *הבטחות* / *דדליינים*",
+        "• *חפש* מילה · או שאלה חופשית: _מה נועה אמרה על הלוגו?_",
+        "• *סכם את השיחה עם* דניאל · *הצג שיחה עם* נועה",
+        "• *מסמכים* / *שלח לי את* הצעת המחיר",
+        "• *נסח תשובה לנועה* · *שלח לנועה: טקסט* (תמיד דורש *אשר שליחה <קוד>*)",
+        "• *תזכיר לי מחר ב-10 לחזור לדניאל*",
+        "• *סמן כבוצע 2* · *דחה למחר* · *אל תזכיר שוב*",
+        "• *הרשאות* · *אפשר גישה ל*... · *הסתר את*...",
+        "• *הגדרות* · *סיכום יומי ב-7:30* · *שעות שקט מ-22 עד 7* · *מצב קצר*",
+        "• *עצור הכל* - ניתוק חירום",
+        "ניווט: מספר לבחירה · *עוד* · *חזור* · *תפרט*",
+    ])
+
+
+def task_line(t: Task, svc: "AgentService", n: int | None = None) -> str:
+    head = f"{n}. " if n is not None else ""
+    who = t.person_name or t.chat_name or ""
+    age = fmt_age(now_ts() - t.waiting_since)
+    bits = []
+    if t.kind in ("followup", "quote", "client_wait"):
+        bits.append(age)
+    if t.due_at:
+        bits.append(("⚠️ באיחור " if t.due_at < now_ts() else "יעד ") + fmt_when(t.due_at, svc.tz))
+    if t.status == "in_progress":
+        bits.append("בטיפול")
+    meta = " · ".join(bits)
+    title = t.title
+    if t.kind in ("followup", "quote") and who:
+        title = who + (f" ({t.chat_name})" if t.chat_name and t.chat_name != who else "")
+    line = f"{head}*{title}*" + (f" · {meta}" if meta else "") + PRIO_ICON.get(t.priority, "")
+    if t.quote and t.kind in ("followup", "quote", "commitment", "client_wait"):
+        line += f"\n   \"{short(t.quote, 70)}\""
+    return line
+
+
+def task_list(svc: "AgentService", title: str, tasks: list[Task], total: int | None = None, offset: int = 0,
+              empty: str = "אין פריטים 🎉") -> tuple[str, list[MenuItem]]:
+    if not tasks:
+        return f"{title}\n{empty}", []
+    total = total if total is not None else len(tasks)
+    lines = [f"{title} ({total})" if total else title]
+    items = []
+    for i, t in enumerate(tasks, 1):
+        lines.append(task_line(t, svc, i))
+        items.append(MenuItem(short(t.title, 24), "task", {"task_id": t.id}, ver=t.updated_at))
+    lines.append(SEP)
+    foot = "השב מספר לפרטים"
+    if offset + len(tasks) < total:
+        foot += f" · *עוד* ({total - offset - len(tasks)} נוספים)"
+    foot += " · *חזור*"
+    lines.append(foot)
+    return "\n".join(lines), items
+
+
+def task_detail(svc: "AgentService", t: Task) -> tuple[str, list[MenuItem]]:
+    lines = [f"📌 *{t.title}*"]
+    who = t.person_name or ""
+    where = t.chat_name if t.chat_name and t.chat_name != who else ""
+    if who or where:
+        lines.append("👤 " + " · 💬 ".join(x for x in (who, where) if x))
+    lines.append(f"🏷️ {KIND_HE.get(t.kind, t.kind)} · סטטוס: *{STATUS_HE.get(t.status, t.status)}* · עדיפות: {PRIORITY_HE[t.priority]}")
+    if t.kind in ("followup", "quote", "client_wait"):
+        lines.append(f"🕒 מחכה {fmt_age(now_ts() - t.waiting_since)} (מאז {fmt_when(t.waiting_since, svc.tz)})")
+    if t.due_at:
+        lines.append(f"📅 יעד: {fmt_when(t.due_at, svc.tz)}" + (f" (\"{t.due_text}\")" if t.due_text else ""))
+    if t.client or t.project:
+        lines.append("📁 " + " / ".join(x for x in (t.client, t.project) if x))
+    if t.quote:
+        lines.append(f"> {short(t.quote, 300)}")
+    if t.description and t.description != t.quote:
+        lines.append(short(t.description, 400))
+    if t.resolution_hint:
+        lines.append(f"💡 {t.resolution_hint}")
+    if t.origin != "manual":
+        lines.append(f"_זוהה אוטומטית (ביטחון {int(t.confidence * 100)}%)_")
+    acts: list[tuple[str, str, dict]] = [("✅ טופל", "task_done", {})]
+    if t.chat_jid:
+        acts.append(("✍️ נסח תשובה", "task_draft", {}))
+    acts += [("⏰ תזכיר מחר", "task_remind", {"when": "מחר ב-9"}), ("⏰ תזכיר בעוד שעה", "task_remind", {"when": "בעוד שעה"})]
+    if t.chat_jid:
+        acts.append(("💬 הצג שיחה", "show_chat", {"chat_jid": t.chat_jid}))
+    if t.status != "in_progress":
+        acts.append(("🔧 סמן בטיפול", "task_status", {"status": "in_progress"}))
+    acts.append(("🔕 אל תזכיר שוב", "task_dismiss", {}))
+    lines.append("")
+    items = []
+    for i, (label, action, args) in enumerate(acts, 1):
+        lines.append(f"{i}. {label}")
+        items.append(MenuItem(label, action, {"task_id": t.id, **args}, ver=t.updated_at))
+    lines.append("0. חזור")
+    return "\n".join(lines), items
+
+
+def chat_view(svc: "AgentService", chat_jid: str, limit: int = 12) -> tuple[str, list[MenuItem]]:
+    msgs = list(reversed(svc.store.messages(chat_jid=chat_jid, limit=limit)))
+    name = svc.store.chat_name(chat_jid)
+    if not msgs:
+        return f"💬 *{name}*\nאין הודעות זמינות (ייתכן שהצ'אט מוסתר או שלא סונכרן).", []
+    lines = [f"💬 *{name}* · {len(msgs)} הודעות אחרונות"]
+    for m in msgs:
+        body = m.content or ""
+        if m.media_type:
+            body = f"[{_media_he(m.media_type)}{': ' + m.filename if m.filename else ''}] " + body
+        lines.append(f"[{fmt_when(m.ts, svc.tz)}] *{m.who}*: {short(body, 160)}")
+    items = [MenuItem("✍️ נסח תשובה", "draft_chat", {"chat_jid": chat_jid}),
+             MenuItem("🧾 סכם שיחה", "summarize", {"chat_jid": chat_jid})]
+    lines += ["", "1. ✍️ נסח תשובה", "2. 🧾 סכם שיחה", "0. חזור"]
+    return "\n".join(lines), items
+
+
+def _media_he(mt: str) -> str:
+    return {"image": "תמונה", "audio": "הקלטה", "video": "וידאו", "document": "מסמך"}.get(mt, mt)
+
+
+def documents_view(svc: "AgentService", chat_jid: str | None = None, query: str | None = None,
+                   since: int | None = None) -> tuple[str, list[MenuItem]]:
+    docs = svc.store.documents(since=since, chat_jid=chat_jid, query=query, limit=PAGE)
+    if not docs:
+        return "📎 לא נמצאו קבצים" + (f" עבור \"{query}\"" if query else "") + ".", []
+    lines = ["📎 *קבצים אחרונים*"]
+    items = []
+    for i, m in enumerate(docs, 1):
+        label = m.filename or _media_he(m.media_type)
+        info = svc.media.text_of(m.id, m.chat_jid)
+        extra = ""
+        if info and info.get("status") == "done" and info.get("text"):
+            extra = f"\n   _{short(info['text'], 70)}_"
+        lines.append(f"{i}. *{label}* · {m.who} · {m.chat_name} · {fmt_when(m.ts, svc.tz)}{extra}")
+        items.append(MenuItem(short(label, 24), "send_media", {"chat_jid": m.chat_jid, "message_id": m.id}))
+    lines += [SEP, "השב מספר כדי שאשלח לך את הקובץ לכאן"]
+    return "\n".join(lines), items
+
+
+def settings_view(svc: "AgentService") -> tuple[str, list[MenuItem]]:
+    s = svc.settings
+    days = s.get("digest_days")
+    days_he = "כל יום" if len(days) == 7 else ", ".join(HEB_WEEKDAYS[d] for d in days)
+    ai_ok, why = svc.llm.status()
+    ai = "פעיל" if ai_ok else {"consent": "כבוי (לא אושר)", "no_credentials": "אושר אך חסר מפתח API",
+                                "daily_budget": "נעצר - תקציב יומי", "monthly_budget": "נעצר - תקציב חודשי"}.get(why, why)
+    ret = s.get("retention_days")
+    lines = [
+        "⚙️ *הגדרות*",
+        f"🌅 סיכום יומי: {'פעיל' if s.get('digest_enabled') else 'כבוי'} · {s.get('digest_time')} · {days_he}",
+        f"🗓️ סיכום שבועי: {'פעיל' if s.get('weekly_enabled') else 'כבוי'} · יום {HEB_WEEKDAYS[s.get('weekly_day')]} {s.get('weekly_time')}",
+        f"🔔 התראות: {'פעילות' if s.get('notifications_enabled') else 'כבויות'} · שעות שקט {s.get('quiet_start')}-{s.get('quiet_end')} · עד {s.get('max_notifications_per_day')} ביום",
+        f"✂️ מצב קצר: {'פעיל' if s.get('short_mode') else 'כבוי'}",
+        f"🗄️ שמירת הודעות: {'הכל' if not ret else str(ret) + ' יום'}",
+        f"🧠 AI חיצוני: {ai}",
+        f"🔐 קוד PIN: {'מוגדר' if s.has_pin() else 'לא מוגדר (chief pin set)'}",
+        "",
+        "1. 🔐 הרשאות צ'אטים",
+        "2. 🆕 צ'אטים ממתינים להרשאה",
+        "3. 👁️ מה הסוכן קרא היום",
+        "4. 💰 עלויות AI",
+        "",
+        "לשינוי כתוב למשל: *סיכום יומי ב-7:30* · *שעות שקט מ-22 עד 7* · *סיכום רק בימי חול* · *מצב קצר* · "
+        "*שמור הודעות 90 יום* · *הפעל AI*",
+    ]
+    items = [MenuItem("הרשאות", "view", {"view": "permissions"}), MenuItem("ממתינים", "view", {"view": "new_chats"}),
+             MenuItem("מה נקרא", "view", {"view": "what_read"}), MenuItem("עלויות", "view", {"view": "usage"})]
+    return "\n".join(lines), items
+
+
+def permissions_view(svc: "AgentService", only_new: bool = False, offset: int = 0) -> tuple[str, list[MenuItem]]:
+    from .permissions import LABELS_HE
+
+    rows = svc.perms.list_chats(only_new=only_new, limit=PAGE, offset=offset)
+    title = "🆕 *צ'אטים ממתינים להרשאה*" if only_new else "🔐 *הרשאות צ'אטים*"
+    if not rows:
+        return title + "\nאין צ'אטים להצגה.", []
+    lines = [title]
+    items = []
+    for i, r in enumerate(rows, 1):
+        kind = "👥" if r.is_group else "👤"
+        state = LABELS_HE[r.policy] + ("" if r.explicit else " (ברירת מחדל)")
+        lines.append(f"{i}. {kind} *{r.name}* - {state}")
+        items.append(MenuItem(short(r.name, 24), "perm_chat", {"jid": r.jid}))
+    lines += [SEP, "השב מספר לשינוי הרשאה · *עוד* · *חזור*",
+              "_ברירת המחדל לצ'אט חדש: מוסתר. הרחבת גישה דורשת קוד PIN._"]
+    return "\n".join(lines), items
+
+
+def perm_chat_view(svc: "AgentService", jid: str) -> tuple[str, list[MenuItem]]:
+    from .permissions import LABELS_HE
+
+    rows = [r for r in svc.perms.list_chats(query=jid, limit=3) if r.jid == jid]
+    name = rows[0].name if rows else jid
+    cur = svc.perms.get(jid)
+    lines = [f"🔐 *{name}*", f"הרשאה נוכחית: *{LABELS_HE[cur]}*", "",
+             "1. 👁️ קריאה בלבד", "2. ✉️ קריאה ושליחה (באישור בלבד)", "3. 🙈 מוסתר", "4. 🗑️ לא לשמור (ימחק מידע קיים)",
+             "0. חזור"]
+    items = [MenuItem("קריאה בלבד", "perm_set", {"jid": jid, "policy": "read_only"}),
+             MenuItem("קריאה ושליחה", "perm_set", {"jid": jid, "policy": "read_send"}),
+             MenuItem("מוסתר", "perm_set", {"jid": jid, "policy": "hidden"}),
+             MenuItem("לא לשמור", "perm_set", {"jid": jid, "policy": "never_store"})]
+    return "\n".join(lines), items
+
+
+def draft_card(d, code: str) -> str:
+    return "\n".join([
+        f"✍️ *טיוטה ל{d.recipient_name or d.recipient_jid}*",
+        f"📱 {d.recipient_jid.split('@')[0]}",
+        "",
+        d.text,
+        "",
+        SEP,
+        f"לשליחה השב: *אשר שליחה {code}*",
+        "✏️ לעריכה: *ערוך: <טקסט חדש>*",
+        "❌ לביטול: *בטל*",
+        "⏳ הקוד תקף 10 דקות ולשליחה אחת בלבד",
+    ])

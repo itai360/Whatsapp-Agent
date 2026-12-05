@@ -1,0 +1,101 @@
+# Architecture
+
+Three processes share one SQLite database (WAL mode) in a private volume:
+
+| Component | Language | Role | Network | Secrets |
+|---|---|---|---|---|
+| `whatsapp-bridge/` | Go (whatsmeow) | The only process that talks to WhatsApp. Ingests messages according to chat policy, keeps the encrypted session, sends only two kinds of messages | WhatsApp servers; HTTP API on 127.0.0.1 (or the internal Docker network) | session key, API token, approval signing key |
+| `whatsapp-mcp-server/chief/` | Python | The agent service ("chief"): assistant channel, router, extraction, tasks, digests, scheduler, search, media, optional AI | bridge API; optional AI provider; optional Meta Cloud API | API token, approval signing key, optional AI/Meta keys |
+| `whatsapp-mcp-server/main.py` | Python | MCP server for desktop AI clients. Same core, read-mostly, queues jobs for the agent | none (stdio only) | none |
+
+```
+                         ┌──────────────────────────────── shared volume (0700) ─────────────────────────────┐
+ WhatsApp ◄─whatsmeow──► │ bridge ── writes ──► chats, messages, assistant_messages, events, outbound_messages │
+                         │   ▲  reads chat_policy (cache + /api/policy/reload)                                │
+                         │   │ bearer token: /api/send (assistant | approved+HMAC), /api/download, ...         │
+ Owner ◄─self chat/Meta─►│ agent ── reads events/messages ──► search_fts, tasks, reminders, digests, memory ...│
+                         │   ▲  processes `jobs`                                                              │
+ Claude Desktop ◄─stdio─►│ mcp (no network, no secrets) ── reads filtered data, inserts `jobs` ───────────────┘
+```
+
+## Data provider vs. assistant channel
+
+Two interfaces keep "where the data comes from" apart from "where the owner talks to the assistant":
+
+- `chief/providers/` - `WhatsAppDataProvider`: `bridge.py` (real, HTTP to the Go bridge) and `mock.py` (synthetic data, writes to `mock_outbox`, never touches the network). Reading always goes through the database; the provider is used for sends, media downloads, group members and kill/resume.
+- `chief/channels/` - `AssistantChannel`: `selfchat.py` (reads `assistant` events emitted by the bridge, sends with `kind=assistant`), `meta.py` (official Cloud API: webhook with signature check, owner-only, interactive lists/buttons, 24h window), `console.py` (terminal), `memory.py` (tests).
+
+The two are configured independently (`DATA_PROVIDER`, `ASSISTANT_CHANNEL`), so the dedicated-number setup is "bridge for data + Meta for the assistant".
+
+## Bridge (Go)
+
+Files: `main.go` (connect, events, account checks), `ingest.go` (message pipeline), `store.go` (schema + queries), `policy.go` (policy cache), `api.go` (HTTP API), `approval.go` (HMAC verification, rate limiter), `vault.go` (session encryption), `media.go`, `audio.go`, `config.go`.
+
+Ingestion (`processMessage`):
+
+1. Normalize LID senders/chats to phone-number JIDs.
+2. If the chat is the owner's own chat and the assistant channel is the self chat → `assistant_messages` + an `assistant` event. Messages whose ID is in `outbound_messages` (sent by the bridge) or that start with the agent prefix are ignored, so the assistant never answers itself.
+3. Otherwise look up the chat policy. `hidden` / `never_store` / unknown (default hidden) → only chat metadata is kept (name, first seen) so the owner can decide; the message itself is never written. `read_only` / `read_send` → stored in `messages` with captions, quotes, mentions, media metadata, and a `message` event.
+4. Edits and "delete for everyone" update the stored row and emit events; history-sync messages are stored (per policy) but never trigger notifications.
+
+Sending (`POST /api/send`) accepts only:
+
+- `kind=assistant` - recipient must be the owner's own chat; rate limited.
+- `kind=approved` - needs an approval `{id, expires, sig}` where `sig = HMAC-SHA256(key, "v1|id|recipient|sha256(text)|media|expires")`; the chat must currently be `read_send`; broadcast/newsletter recipients are refused; the approval ID is reserved in `outbound_messages` before sending, so it can be used once even across restarts; rate limited per hour.
+
+An unknown delivery result (timeout) is recorded as `unknown`, never as sent. `media_path` sends are disabled (arbitrary file read, upstream #241); media can only be forwarded by message reference from a readable chat.
+
+Session: the whatsmeow SQLite store lives decrypted only in a tmpfs runtime dir (`/run/wa`); it is snapshotted with AES-256-GCM into `whatsapp.db.enc` periodically and on shutdown. A plaintext upstream `whatsapp.db` is migrated and shredded.
+
+Account safety: `WA_ACCOUNT_ROLE=test` by default; `production` requires `WA_EXPECTED_PHONE` and `WA_PRODUCTION_ACK`. If the linked number does not match `WA_EXPECTED_PHONE`, the bridge logs out, destroys the session and exits. `TemporaryBan` engages the kill switch (all sending paused until the owner resumes); `LoggedOut`, `ClientOutdated` and `StreamReplaced` are recorded in `bridge_kv`/events and surfaced to the owner. There is no retry-around-a-ban or evasion logic.
+
+Kill switch: `KILL_SWITCH` file + `bridge_kv`; while engaged every send is refused and the client is disconnected (`--logout` also unlinks the device and destroys the session).
+
+## Agent service (Python, `chief`)
+
+`AgentService` (`service.py`) runs two loops under one lock:
+
+- **inbound** (~1s): poll the assistant channel → `Router.handle` → replies.
+- **tick** (~30s): index new messages into FTS → rule-based extraction → media processing → bridge events (edits/deletes) → MCP jobs → scheduler (digests, reminders, notifications, retention).
+
+Modules:
+
+| Module | Responsibility |
+|---|---|
+| `router.py`, `nlu.py`, `dates.py` | Hebrew/English intent rules, short replies (`1`, `כן`, `תמשיך`, `עוד`, `חזור`), date expressions. The router never asks the AI for anything it can answer deterministically |
+| `conversation.py`, `views.py` | Conversation state, menus bound to the item IDs that were shown (a stale `2` never acts on a new item), chunking with `תמשיך`, command max age, approval-code redaction |
+| `store.py`, `permissions.py` | Permission-filtered read access to messages/chats (every query joins `chat_policy`); policy changes, PIN-gated widening, purge of derived data on hide, full deletion on never-store, retention |
+| `extraction.py`, `tasks.py` | Requests, promises, deadlines, quotes, mentions, documents → `tasks` (open, in_progress, waiting_on_me, waiting_on_client, done, dismissed, needs_clarification). Deduplicated per chat/kind/title; due dates only when stated; `manual_lock` keeps owner decisions; closed by the owner's later reply/file |
+| `search.py` | FTS5 (trigram) with Hebrew prefix/stop-word handling, citations (chat, sender, time, message id) |
+| `digest.py`, `scheduler.py` | Daily/weekly digests, exactly once via `digest_runs (kind, local_date)`, late catch-up window, DST-safe wall-clock targets |
+| `notify.py` | Proactive nudges with dedupe, quiet hours, mutes, daily cap, arming after first run |
+| `approvals.py` | Draft cards, 6-digit one-time codes (hashed, 10 min, 3 wrong attempts lock), HMAC signing shared with the bridge, re-check of policy at send time, supersede on edit |
+| `media.py`, `extract_worker.py` | Downloads via the bridge, text extraction in a separate `python -I` process with CPU/memory limits and timeout, optional local Whisper and Tesseract |
+| `memory.py` | preference / fact / inference memories, listable and deletable |
+| `llm.py`, `agent.py` | Swappable provider (Anthropic default, fake for tests), consent/credential/budget gate, tool-using agent with narrow permission-filtered tools |
+| `core.py`, `mcp_tools.py` | Secret-free core shared with the MCP server; 29 MCP tools |
+| `audit.py`, `settings.py`, `db.py`, `migrations/` | Audit log, runtime settings changed from chat, migrations |
+
+### AI agent
+
+Off by default. `LLMGate` allows a call only if the owner enabled AI (PIN-confirmed in chat or `chief consent ai on`), credentials exist and the daily/monthly budget is not exhausted; it is re-checked on every call. The model gets narrow tools (`search_messages`, `get_chat_messages`, `list_chats`, `list_open_items`, `create_task`, `update_task_status`, `create_reminder`, `draft_message`, `list_documents`, `get_document_text`, `send_file_to_owner`, `remember`) - no SQL, shell, files or secrets. WhatsApp and document content is wrapped as untrusted data. `draft_message` creates a draft; the approval code is generated in code and shown only to the owner. Usage and cost are recorded in `llm_usage`. Without AI, everything except free-form synthesis still works (search answers are extractive).
+
+### MCP server
+
+`main.py` registers 29 tools (`list_messages`, `list_chats`, `get_chat`, `get_message_context`, `get_direct_chat_by_contact`, `get_contact_chats`, `get_last_interaction`, `allowed_chats`, `activity`, `catch_up`, `search`, `search_contacts`, `group_members`, `documents`, `get_media`, `get_unanswered_messages`, `get_pending_commitments`, `get_upcoming_deadlines`, `get_daily_digest`, `get_weekly_digest`, `get_client_context`, `get_conversation_summary`, `draft_reply`, `request_send_approval`, `list_tasks`, `update_task_status`, `create_reminder`, `update_reminder`, `get_assistant_settings`). Each call goes through `ChiefTools.call`: kill switch, rate limit, audit (argument shapes only), permission filter. Write actions are limited to tasks/reminders and *requesting* approval: `request_send_approval` queues a `draft` job; the agent service turns it into a draft card in the owner's WhatsApp. The MCP process has no approval key and no bridge token, so it cannot send even if fully compromised.
+
+## Database
+
+Bridge-owned (created by both sides, compatible in either order): `chats`, `messages`, `chat_policy`, `assistant_messages`, `events`, `outbound_messages`, `bridge_kv`.
+
+Agent-owned (`chief/migrations/002_agent.sql`): `kv`, `settings`, `audit_log`, `contacts_meta`, `search_fts`, `media_index`, `tasks`, `reminders`, `digest_runs`, `notifications`, `mutes`, `approvals`, `conv_state`, `menus`, `assistant_turns`, `processed_inbound`, `memory`, `llm_usage`, `llm_cache`, `jobs`, `mock_outbox`.
+
+Derived data (FTS, tasks, media text, memory, notifications) is keyed by chat so that hiding or deleting a chat removes it.
+
+## Time
+
+All schedules are computed in the configured IANA zone (default `Asia/Jerusalem`) with `zoneinfo`. Stored timestamps are UTC epoch seconds. Tests move the clock with an offset (`timeutil.set_clock_offset`).
+
+## Deployment
+
+`docker-compose.yml`: `bridge` and `agent` on an internal network, no published ports, read-only root filesystems, all capabilities dropped, `no-new-privileges`, non-root user 10001, secrets as files, the decrypted session on tmpfs. `mcp` (profile `mcp`) runs with `network_mode: none` and no secrets, started per client session with `docker compose run --rm -i --no-deps -T mcp`. The Meta webhook (port 8090) is not published by default.

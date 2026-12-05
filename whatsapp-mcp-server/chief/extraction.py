@@ -1,0 +1,267 @@
+"""Follow-up / commitment detection.
+
+Works offline with Hebrew + English heuristics (no data leaves the machine).
+When the owner approved an AI provider, chief.llm.extract can refine the
+results (see LLMExtractor) - the heuristics stay the baseline.
+
+Processing is incremental over messages.rowid and idempotent (dedupe keys).
+Resolution is by later messages in the same chat:
+  * owner replies substantively            -> follow-up closes ("ענית")
+  * owner replies with a deferral ("אבדוק") -> follow-up becomes a commitment
+  * owner sends a file / "מצורף" / "שלחתי"  -> commitment closes
+  * client replies                         -> client_wait closes
+Manual decisions are never overridden (Tasks.auto_resolve).
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+from dataclasses import dataclass
+from zoneinfo import ZoneInfo
+
+from .dates import parse_deadline, parse_when
+from .db import Database
+from .permissions import Permissions
+from .store import Msg, Store
+from .tasks import Tasks
+from .timeutil import now_ts, to_local
+
+log = logging.getLogger("chief.extraction")
+
+ACK = re.compile(
+    r"^\s*(תודה(?: רבה)?|תודה!+|אוקי+|אוקיי+|סבבה|מעולה|יופי|אחלה|מושלם|בסדר|קיבלתי|ok(?:ay)?|thanks?(?: you)?|"
+    r"great|perfect|cool|👍|🙏|❤️|😊|🙂|👌|💪|✔️|✅)[\s!.,🙏👍😊❤️]*$",
+    re.I,
+)
+REQUEST_WORDS = re.compile(
+    r"(אפשר|תוכל|תוכלי|תוכלו|תשלח|תשלחי|תשלחו|תעביר|תעבירי|תחזור|תחזרי|תעדכן|תעדכני|תאשר|תאשרי|מתי|מה (?:עם|לגבי|קורה)|"
+    r"אשמח|צריכה?|צריכים|דחוף|בבקשה|נא\s|יש מצב|איפה|האם|מחכה|מחכים|תבדוק|תבדקי|can you|could you|would you|please|"
+    r"when will|when can|any update|let me know|need|waiting|asap|\?)",
+    re.I,
+)
+QUOTE_WORDS = re.compile(r"(הצעת מחיר|הצעה|כמה (?:זה )?עולה|מחיר|תמחור|quote|pricing|price|estimate)", re.I)
+URGENT_WORDS = re.compile(r"(דחוף|בדחיפות|מיידי|asap|urgent|emergency|חירום|עוד היום|היום!)", re.I)
+HIGH_WORDS = re.compile(r"(חשוב|בהקדם|מהר|important|soon|עד מחר|היום)", re.I)
+COMMIT_WORDS = re.compile(
+    r"(אשלח|אשלח לך|אעביר|אכין|אחזור אליך|אחזור אלייך|אחזור אליכם|אבדוק|אעדכן|אטפל|אסדר|אדאג|אתקשר|"
+    r"נשלח|נעביר|נחזור|נבדוק|נעדכן|"
+    r"i'?ll send|i will send|i'?ll check|i'?ll get back|will get back|i'?ll update|i'?ll call|i'?ll prepare|i'?ll handle)",
+    re.I,
+)
+DEFER_WORDS = re.compile(
+    r"(אחזור אלי|אבדוק ואעדכן|אבדוק ואחזור|אבדוק|אעדכן|בקרוב|רגע|עוד מעט|let me check|i'?ll get back|will get back)",
+    re.I,
+)
+FULFIL_WORDS = re.compile(r"(מצורף|מצורפת|מצורפים|שלחתי|הנה ה|הנה|העברתי|attached|here is|here's|sent you)", re.I)
+
+
+def is_ack(text: str) -> bool:
+    return bool(ACK.match(text or ""))
+
+
+def is_request(text: str) -> bool:
+    t = (text or "").strip()
+    if not t or is_ack(t):
+        return False
+    return bool(REQUEST_WORDS.search(t))
+
+
+def priority_of(text: str) -> str:
+    if URGENT_WORDS.search(text or ""):
+        return "urgent"
+    if HIGH_WORDS.search(text or ""):
+        return "high"
+    return "normal"
+
+
+MENTION = re.compile(r"@(\d{7,16})\b")
+
+
+def humanize_mentions(text: str, own_ids: set[str], name_of=None) -> str:
+    """'@972501234567 can you...' -> '@אתה can you...' / '@דנה ...'."""
+    def sub(mt: re.Match) -> str:
+        digits = mt.group(1)
+        if digits in own_ids:
+            return "@אתה"
+        name = name_of(f"{digits}@s.whatsapp.net") if name_of else ""
+        return f"@{name}" if name else mt.group(0)
+    return MENTION.sub(sub, text or "")
+
+
+def short(text: str, n: int = 80) -> str:
+    t = re.sub(r"\s+", " ", text or "").strip()
+    return t if len(t) <= n else t[: n - 1] + "…"
+
+
+@dataclass
+class ExtractStats:
+    scanned: int = 0
+    created: int = 0
+    merged: int = 0
+    resolved: int = 0
+    new_urgent: list | None = None
+
+
+class Extractor:
+    MAX_AGE_CREATE = 7 * 86400  # don't open follow-ups for old (history) messages
+
+    def __init__(self, db: Database, store: Store, tasks: Tasks, perms: Permissions, tz: ZoneInfo):
+        self.own_ids: set[str] = set()  # digits of the owner's own phone / LID, for "@mention" display
+        self.db = db
+        self.store = store
+        self.tasks = tasks
+        self.perms = perms
+        self.tz = tz
+
+    def run(self, batch: int = 300) -> ExtractStats:
+        st = ExtractStats(new_urgent=[])
+        cursor = int(self.db.kv_get("extract_cursor", 0) or 0)
+        while True:
+            rows = self.db.query(
+                f"""SELECT m.rowid AS rid, m.id, m.chat_jid FROM messages m
+                    WHERE m.rowid > ? AND {self.perms.vis('m.chat_jid')} ORDER BY m.rowid LIMIT ?""",
+                (cursor, batch),
+            )
+            max_rid = self.db.scalar("SELECT MAX(rowid) FROM messages", (), 0)
+            if not rows:
+                if max_rid and max_rid > cursor:
+                    self.db.kv_set("extract_cursor", max_rid)
+                break
+            for r in rows:
+                cursor = r["rid"]
+                m = self.store.message(r["id"], r["chat_jid"])
+                if m:
+                    st.scanned += 1
+                    self.process(m, st)
+            self.db.kv_set("extract_cursor", cursor)
+            if len(rows) < batch:
+                break
+        return st
+
+    # -- per message ------------------------------------------------------------------
+    def process(self, m: Msg, st: ExtractStats) -> None:
+        text = self._text(m)
+        if m.is_from_me:
+            self._outgoing(m, text, st)
+        else:
+            self._incoming(m, text, st)
+
+    def _text(self, m: Msg) -> str:
+        t = m.content or ""
+        if m.media_type:
+            row = self.db.one("SELECT text FROM media_index WHERE message_id = ? AND chat_jid = ? AND status='done'",
+                              (m.id, m.chat_jid))
+            if row and row[0] and m.media_type == "audio":
+                t = (t + " " + row[0]).strip()
+        return t
+
+    def _incoming(self, m: Msg, text: str, st: ExtractStats) -> None:
+        if m.is_group and "@" in text:
+            text = humanize_mentions(text, self.own_ids, self.store.contact_name)
+        # Any reply from the client closes "waiting for client" items.
+        for t in self.tasks.list(kinds=("client_wait",), chat_jid=m.chat_jid, include_snoozed=True):
+            if t.waiting_since < m.ts and not is_ack(text):
+                if self.tasks.auto_resolve(t.id, m.id, f"{m.who} ענה/תה {to_local(m.ts, self.tz):%d/%m %H:%M}"):
+                    st.resolved += 1
+        if now_ts() - m.ts > self.MAX_AGE_CREATE:
+            return
+        if m.is_group and not (m.mentions_me or self._replies_to_me(m)):
+            return
+        if not is_request(text) and not (m.media_type == "document" and not m.is_group):
+            return
+        kind = "quote" if QUOTE_WORDS.search(text) else "followup"
+        who = m.sender_name or m.chat_name
+        prio = priority_of(text)
+        due = parse_deadline(text, to_local(m.ts, self.tz))
+        title = f"לענות ל{who}" + (f" ({m.chat_name})" if m.is_group else "") + f": {short(text, 60)}"
+        if kind == "quote":
+            title = f"הצעת מחיר ל{who}: {short(text, 60)}"
+        quote = short(text, 300)
+        if m.media_type == "document" and not text:
+            title = f"לעבור על קובץ מ{who}: {m.filename}"
+            quote = f"📎 {m.filename}"
+            prio = "low"
+        tid, created = self.tasks.create(
+            title, kind, person_name=who, person_jid=m.sender_jid, chat_jid=m.chat_jid, chat_name=m.chat_name,
+            source_message_ids=[m.id], quote=quote, waiting_since=m.ts, priority=prio,
+            due_at=int(due.dt.timestamp()) if due else None, due_text=due.text if due else "",
+            confidence=0.6 if m.is_group else 0.7, dedupe_key=f"{kind}:{m.chat_jid}:{m.id}",
+        )
+        if created:
+            st.created += 1
+            if prio == "urgent":
+                st.new_urgent.append(tid)  # type: ignore[union-attr]
+        else:
+            st.merged += 1
+
+    def _replies_to_me(self, m: Msg) -> bool:
+        if not m.quoted_id:
+            return False
+        r = self.db.one("SELECT is_from_me FROM messages WHERE id = ? AND chat_jid = ?", (m.quoted_id, m.chat_jid))
+        return bool(r and r[0])
+
+    def _outgoing(self, m: Msg, text: str, st: ExtractStats) -> None:
+        local = to_local(m.ts, self.tz)
+        stamp = f"{local:%d/%m %H:%M}"
+        deferral = bool(DEFER_WORDS.search(text)) and len(text) < 120
+        fulfil = bool(m.media_type in ("document", "image", "video")) or bool(FULFIL_WORDS.search(text))
+        promise = bool(COMMIT_WORDS.search(text)) and not fulfil
+        due = (parse_deadline(text, local) or self._explicit_day(text, local)) if promise or deferral else None
+        converted = False
+        # 1) follow-ups in this chat that this message answers
+        for t in self.tasks.list(kinds=("followup", "quote"), chat_jid=m.chat_jid, include_snoozed=True):
+            if t.waiting_since >= m.ts:
+                continue
+            if m.is_group and m.quoted_id and m.quoted_id not in t.source_message_ids:
+                continue
+            if (deferral or promise) and not fulfil:
+                # "I'll send it Thursday" turns the request into a commitment that
+                # keeps the client's original words (and their deadline, if any)
+                title = (f"הבטחת ל{t.person_name}: {short(text, 60)}" if promise
+                         else f"לחזור ל{t.person_name}: {short(t.quote, 60)}")
+                converted |= self.tasks.convert(
+                    t.id, "commitment", "open", title=title,
+                    add_message_id=m.id, due_at=int(due.dt.timestamp()) if due else None,
+                    due_text=due.text if due else "", waiting_since=m.ts)
+                continue
+            if is_ack(text) and not fulfil:
+                continue
+            if self.tasks.auto_resolve(t.id, m.id, f"ענית ב-{stamp}"):
+                st.resolved += 1
+        # 2) commitments fulfilled by this message
+        if fulfil:
+            for t in self.tasks.list(kinds=("commitment",), chat_jid=m.chat_jid, include_snoozed=True):
+                if t.waiting_since < m.ts and m.id not in t.source_message_ids:
+                    if self.tasks.auto_resolve(t.id, m.id, f"נשלח ב-{stamp}"):
+                        st.resolved += 1
+        if now_ts() - m.ts > self.MAX_AGE_CREATE:
+            return
+        # 3) new commitment ("אשלח לך מחר את הקבצים")
+        if converted:
+            return
+        if promise:
+            who = m.chat_name
+            tid, created = self.tasks.create(
+                f"הבטחת ל{who}: {short(text, 60)}", "commitment", person_name=who,
+                person_jid=m.chat_jid if not m.is_group else "", chat_jid=m.chat_jid, chat_name=m.chat_name,
+                source_message_ids=[m.id], quote=short(text, 300), waiting_since=m.ts, priority=priority_of(text),
+                due_at=int(due.dt.timestamp()) if due else None, due_text=due.text if due else "",
+                confidence=0.65, dedupe_key=f"commitment:{m.chat_jid}:{m.id}",
+            )
+            st.created += int(created)
+            st.merged += int(not created)
+        # 4) the owner asked the client something in a direct chat
+        elif not m.is_group and text.strip().endswith("?") and not deferral:
+            self.tasks.create(
+                f"מחכה ל{m.chat_name}: {short(text, 60)}", "client_wait", person_name=m.chat_name,
+                person_jid=m.chat_jid, chat_jid=m.chat_jid, chat_name=m.chat_name, source_message_ids=[m.id],
+                quote=short(text, 300), waiting_since=m.ts, priority="low", confidence=0.5,
+                dedupe_key=f"client_wait:{m.chat_jid}:{m.id}",
+            )
+
+    @staticmethod
+    def _explicit_day(text: str, local):
+        if re.search(r"(מחר|היום|מחרתיים|יום (?:ראשון|שני|שלישי|רביעי|חמישי|שישי)|בשבוע הבא|tomorrow|today|next week)", text, re.I):
+            return parse_when(text, local, default_hour=18)
+        return None

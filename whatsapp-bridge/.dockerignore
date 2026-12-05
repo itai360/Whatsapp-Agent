@@ -1,0 +1,4 @@
+store/
+*.db*
+whatsapp-client
+whatsapp-bridge

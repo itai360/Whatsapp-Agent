@@ -29,7 +29,7 @@ type Config struct {
 	RuntimeDir     string // where the decrypted session lives while running (tmpfs recommended)
 	SnapshotEvery  time.Duration
 
-	AssistantChannel string // self_chat | external | none
+	AssistantChannel string // self_chat | external (alias: meta) | none
 	AgentPrefix      string // visible marker on agent messages (secondary loop guard)
 	DefaultPolicy    string // policy for chats with no explicit decision (hidden)
 
@@ -134,6 +134,8 @@ func LoadConfig() (*Config, error) {
 	}
 
 	switch c.AssistantChannel {
+	case "meta":
+		c.AssistantChannel = "external" // the agent talks to the owner through the official Cloud API
 	case "self_chat", "external", "none":
 	default:
 		return nil, fmt.Errorf("ASSISTANT_CHANNEL must be self_chat, external or none (got %q)", c.AssistantChannel)

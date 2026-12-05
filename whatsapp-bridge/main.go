@@ -11,6 +11,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -144,7 +145,29 @@ func (b *Bridge) connect() error {
 	}
 }
 
+// healthcheck is used by the container HEALTHCHECK (no curl in the image):
+// `whatsapp-bridge healthcheck` exits 0 when /healthz answers.
+func healthcheck() int {
+	_, port, err := net.SplitHostPort(getenv("BRIDGE_LISTEN_ADDR", "127.0.0.1:8080"))
+	if err != nil {
+		return 1
+	}
+	c := http.Client{Timeout: 3 * time.Second}
+	resp, err := c.Get("http://127.0.0.1:" + port + "/healthz")
+	if err != nil {
+		return 1
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return 1
+	}
+	return 0
+}
+
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "healthcheck" {
+		os.Exit(healthcheck())
+	}
 	logger := waLog.Stdout("Client", getenv("LOG_LEVEL", "INFO"), true)
 	logger.Infof("Starting WhatsApp bridge...")
 

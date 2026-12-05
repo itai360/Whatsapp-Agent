@@ -1,0 +1,108 @@
+# WhatsApp chief-of-staff: bridge (Go) + agent service (Python) + MCP server (stdio, on demand).
+#
+#   1. ./scripts/init-secrets.sh            (or: chief init --secrets-dir ./secrets)
+#   2. cp .env.example .env && edit .env    (WA_ACCOUNT_ROLE stays "test" until you decide otherwise)
+#   3. docker compose up -d && docker compose logs -f bridge   -> scan the QR code with the TEST phone
+#
+# Security notes:
+#   * no service publishes a port. The bridge API listens on the internal network only and requires
+#     a bearer token; sends additionally need an HMAC approval that only the agent can create.
+#   * the MCP server has no network at all (network_mode: none) and no secrets; it reads the shared
+#     database and queues drafts that the owner must approve in WhatsApp.
+#   * the decrypted WhatsApp session only exists on a tmpfs (/run/wa) while the bridge runs.
+
+name: whatsapp-chief
+
+x-hardening: &hardening
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  restart: unless-stopped
+  logging:
+    driver: json-file
+    options: { max-size: "10m", max-file: "3" }
+
+services:
+  bridge:
+    <<: *hardening
+    build: ./whatsapp-bridge
+    image: whatsapp-chief-bridge
+    env_file: .env
+    environment:
+      STORE_DIR: /data/store
+      BRIDGE_LISTEN_ADDR: 0.0.0.0:8080
+      BRIDGE_ALLOW_ALL_INTERFACES: "true"   # only reachable on the internal compose network, no published port
+      SESSION_RUNTIME_DIR: /run/wa
+      BRIDGE_API_TOKEN_FILE: /run/secrets/bridge_api_token
+      APPROVAL_SIGNING_KEY_FILE: /run/secrets/approval_signing_key
+      SESSION_ENCRYPTION_KEY_FILE: /run/secrets/session_encryption_key
+    secrets: [bridge_api_token, approval_signing_key, session_encryption_key]
+    volumes:
+      - chief-data:/data
+    tmpfs:
+      - /run/wa:mode=0700,uid=10001,gid=10001
+      - /tmp:mode=1777,size=64m
+    networks: [chief]
+    stop_grace_period: 30s   # lets the bridge snapshot the encrypted session on shutdown
+
+  agent:
+    <<: *hardening
+    build: ./whatsapp-mcp-server
+    image: whatsapp-chief-agent
+    command: ["serve"]
+    env_file: .env
+    environment:
+      DATA_DIR: /data
+      STORE_DIR: /data/store
+      BRIDGE_URL: http://bridge:8080
+      BRIDGE_API_TOKEN_FILE: /run/secrets/bridge_api_token
+      APPROVAL_SIGNING_KEY_FILE: /run/secrets/approval_signing_key
+      META_WEBHOOK_LISTEN: 0.0.0.0:8090    # only used with ASSISTANT_CHANNEL=meta (see the "meta" note below)
+    secrets: [bridge_api_token, approval_signing_key]
+    volumes:
+      - chief-data:/data
+    tmpfs:
+      - /tmp:mode=1777,size=256m
+      - /home/chief:mode=0700,uid=10001,gid=10001,size=1g   # model cache for local Whisper
+    networks: [chief]
+    depends_on:
+      bridge:
+        condition: service_healthy
+    stop_grace_period: 30s
+    # ASSISTANT_CHANNEL=meta needs Meta to reach the webhook over public HTTPS. That means exposing a
+    # service to the internet - do it only deliberately, behind a TLS reverse proxy / tunnel, e.g.:
+    # ports: ["127.0.0.1:8090:8090"]
+
+  mcp:
+    # Started on demand by an MCP client over stdio:
+    #   docker compose run --rm -i --no-deps mcp
+    image: whatsapp-chief-agent
+    profiles: ["mcp"]
+    entrypoint: ["python", "/app/main.py"]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    network_mode: none
+    environment:
+      DATA_DIR: /data
+      STORE_DIR: /data/store
+      TIMEZONE: ${TIMEZONE:-Asia/Jerusalem}
+      DEFAULT_CHAT_POLICY: ${DEFAULT_CHAT_POLICY:-hidden}
+    volumes:
+      - chief-data:/data
+    tmpfs:
+      - /tmp:mode=1777,size=64m
+
+volumes:
+  chief-data:
+
+networks:
+  chief: {}
+
+secrets:
+  bridge_api_token:
+    file: ./secrets/bridge_api_token
+  approval_signing_key:
+    file: ./secrets/approval_signing_key
+  session_encryption_key:
+    file: ./secrets/session_encryption_key

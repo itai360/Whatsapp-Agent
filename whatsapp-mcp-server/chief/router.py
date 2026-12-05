@@ -1,0 +1,1114 @@
+"""Routes every owner message in the assistant chat.
+
+Order of precedence (security-relevant first):
+  1. duplicate delivery -> ignored (processed_inbound)
+  2. stale commands (sent long ago, delivered after a reconnect) are not
+     executed - except the kill switch, which is always safe to run
+  3. voice notes are transcribed locally and treated as typed text
+  4. a pending PIN prompt consumes digits
+  5. "אשר שליחה <code>" -> approvals (code only, never the AI model)
+  6. deterministic intents (chief.nlu) and menu navigation
+  7. anything else -> the AI agent if enabled, else offline search
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Callable
+
+from . import digest, views
+from .channels.base import Inbound
+from .conversation import ConvState, MenuItem
+from .dates import parse_deadline, parse_when
+from .extraction import short
+from .memory import KIND_HE
+from .nlu import Intent, parse
+from .permissions import LABELS_HE
+from .tasks import HE_TO_STATUS, OPEN_STATUSES, STATUS_HE
+from .timeutil import fmt_age, fmt_time, fmt_when, local_now, now_ts, start_of_local_day
+
+if TYPE_CHECKING:  # pragma: no cover
+    from .service import AgentService
+
+log = logging.getLogger("chief.router")
+PAGE = views.PAGE
+CHUNK = 3500
+ELEVATION_SECONDS = 15 * 60
+STATE_CHANGING = {
+    "approve", "task_done", "task_dismiss", "task_status", "perm_read", "perm_read_send", "perm_hide", "perm_never",
+    "send_to", "edit", "ai_consent", "retention", "memory_forget", "new_task", "remind", "snooze", "select", "yes",
+    "digest_time", "digest_toggle", "weekly_toggle", "digest_days", "quiet_hours", "notifications_toggle",
+}
+
+
+@dataclass
+class Reply:
+    text: str
+    items: list[MenuItem] = field(default_factory=list)
+    view: dict | None = None
+    media: dict | None = None
+    kind: str = "reply"
+
+
+@dataclass
+class Result:
+    replies: list[Reply] = field(default_factory=list)
+    after: list[Callable[[], None]] = field(default_factory=list)
+
+
+class Router:
+    def __init__(self, svc: "AgentService"):
+        self.svc = svc
+
+    # =====================================================================================
+    def handle(self, inb: Inbound) -> Result:
+        svc = self.svc
+        res = Result()
+        if not svc.conv.mark_processed(inb.id, inb.channel):
+            return res
+        st = svc.conv.load()
+        text = inb.text or ""
+
+        # voice note -> local transcription
+        if inb.media_type == "audio":
+            text = self._transcribe(inb, res)
+            if not text:
+                svc.conv.save(st)
+                return res
+        elif inb.media_type in ("document", "image"):
+            self._owner_file(inb, st, res)
+            if not text.strip():
+                svc.conv.save(st)
+                return res
+
+        intent = parse(text, svc.cfg.agent_prefix)
+        if inb.interactive_id.startswith("m:"):
+            try:
+                _, menu_id, n = inb.interactive_id.split(":")
+                intent = Intent("select", {"n": int(n), "menu_id": menu_id}, text)
+            except ValueError:
+                pass
+        # secrets (PIN, approval codes) never go into the history that may be shown to the AI model
+        secret = intent.name in ("approve", "pin", "elevate") or (
+            st.pending_action().get("action") == "pin" and re.fullmatch(r"\d{4,12}", text.strip()))
+        svc.conv.add_turn("owner", f"[{intent.name}: הוסתר]" if secret else text, inb.id, intent.name)
+
+        age = now_ts() - (inb.ts or now_ts())
+        if age > svc.cfg.command_max_age_min * 60 and intent.name != "kill":
+            if intent.name in STATE_CHANGING or intent.name in ("send_file", "draft_reply", "pin"):
+                res.replies.append(Reply(
+                    f"⏱️ קיבלתי רק עכשיו הודעה ששלחת לפני {fmt_age(age)} ({fmt_time(inb.ts, svc.tz)}):\n"
+                    f"\"{short(text, 80)}\"\nלא ביצעתי אותה כי היא ישנה. אם היא עדיין רלוונטית - שלח שוב."))
+                svc.conv.save(st)
+                return res
+
+        # PIN entry
+        pend = st.pending_action()
+        if pend.get("action") == "pin" and (intent.name in ("pin", "select") or re.fullmatch(r"\d{4,12}", text.strip())):
+            pin = intent.args.get("pin") or text.strip()
+            self._check_pin(st, pin, inb, res)
+            svc.conv.save(st)
+            return res
+
+        try:
+            self.dispatch(intent, st, inb, res)
+        except Exception:
+            log.exception("handler failed for intent %s", intent.name)
+            res.replies.append(Reply("⚠️ משהו השתבש בטיפול בבקשה. נסה שוב או כתוב *תפריט*."))
+        svc.conv.save(st)
+        return res
+
+    # =====================================================================================
+    def dispatch(self, it: Intent, st: ConvState, inb: Inbound, res: Result) -> None:
+        svc = self.svc
+        a = it.args
+        n = it.name
+        add = res.replies.append
+
+        # ---- pending free-text answers (draft text, reminder text, ...) ----------------------
+        pend = st.pending_action()
+        if pend and n == "ask":
+            if pend.get("action") == "draft_text":
+                st.pending = {}
+                self._make_draft(pend["jid"], it.text, pend.get("name", ""), res, task_id=pend.get("task_id"))
+                return
+            if pend.get("action") == "edit_text":
+                st.pending = {}
+                self._edit_draft(it.text, res)
+                return
+            if pend.get("action") == "remind_when":
+                w = parse_when(it.text, local_now(svc.tz))
+                if w:
+                    st.pending = {}
+                    self._add_reminder(pend["text"], int(w.dt.timestamp()), res, task_id=pend.get("task_id"))
+                    return
+
+        if n == "menu":
+            st.menu_stack = []
+            return self.show(st, {"view": "dashboard"}, res)
+        if n == "help":
+            return self.show(st, {"view": "help"}, res)
+        if n == "kill":
+            return self._kill(st, res)
+        if n == "approve":
+            return self._approve(a["code"], res)
+        if n == "cancel":
+            d = svc.approvals.cancel()
+            if d:
+                add(Reply(f"❌ הטיוטה ל{d.recipient_name} בוטלה. שום דבר לא נשלח."))
+            elif st.pending_action():
+                st.pending = {}
+                add(Reply("בוטל."))
+            else:
+                add(Reply("אין כרגע טיוטה או פעולה שממתינה."))
+            return
+        if n == "edit":
+            if not svc.approvals.pending():
+                return add(Reply("אין טיוטה פתוחה לעריכה."))
+            if a.get("arg"):
+                return self._edit_draft(a["arg"], res)
+            st.pending = {"action": "edit_text", "expires": now_ts() + 600}
+            return add(Reply("✏️ כתוב את הנוסח החדש:"))
+        if n == "select":
+            return self._select(a["n"], a.get("menu_id"), st, inb, res)
+        if n == "back":
+            return self._back(st, res)
+        if n == "more":
+            spec = dict(st.last_list or {})
+            if not spec:
+                return add(Reply("אין רשימה להמשיך. כתוב *תפריט*."))
+            spec["offset"] = int(spec.get("offset", 0)) + PAGE
+            return self.show(st, spec, res)
+        if n == "details":
+            if st.continuation:
+                return self._continue(st, res)
+            if st.focus_type == "task" and st.focus_id:
+                return self.show(st, {"view": "task", "task_id": int(st.focus_id)}, res)
+            return self._ask("תפרט יותר על התשובה הקודמת", st, res)
+        if n == "continue":
+            if st.continuation:
+                return self._continue(st, res)
+            return self._ask("תמשיך", st, res)
+        if n == "yes":
+            return self._confirm(st, res, True)
+        if n == "no":
+            return self._confirm(st, res, False)
+
+        # ---- views ---------------------------------------------------------------------------
+        simple_views = {"digest_today": "digest", "weekly": "weekly", "quotes": "quotes", "commitments": "commitments",
+                        "client_wait": "client_wait", "deadlines": "deadlines", "groups": "groups", "settings": "settings",
+                        "permissions": "permissions", "what_read": "what_read", "usage": "usage", "status": "status",
+                        "memory_show": "memory", "audit": "audit", "activity": "activity"}
+        if n in simple_views:
+            return self.show(st, {"view": simple_views[n]}, res)
+        if n == "waiting":
+            return self.show(st, {"view": "waiting", "days": a.get("days")}, res)
+        if n == "tasks":
+            return self.show(st, {"view": "tasks", "urgent": a.get("urgent"), "week": a.get("week"),
+                                  "today": a.get("today")}, res)
+        if n == "documents":
+            spec = {"view": "documents"}
+            if a.get("arg"):
+                c = self._one_chat(a["arg"], res)
+                if not c:
+                    return
+                spec["chat_jid"] = c["jid"]
+            return self.show(st, spec, res)
+        if n == "show_chat":
+            jid = None
+            if a.get("arg"):
+                c = self._one_chat(a["arg"], res)
+                if not c:
+                    return
+                jid = c["jid"]
+            else:
+                jid = st.focus_chat or None
+            if not jid:
+                return add(Reply("איזו שיחה? כתוב למשל: *הצג שיחה עם נועה*"))
+            return self.show(st, {"view": "chat", "chat_jid": jid}, res)
+        if n == "summarize_chat":
+            c = self._one_chat(a["arg"], res)
+            if c:
+                self._summarize(c["jid"], st, res)
+            return
+        if n == "search":
+            return self.show(st, {"view": "search", "q": a["arg"]}, res)
+        if n == "send_file":
+            return self._send_file(a["arg"], st, res)
+
+        # ---- tasks ---------------------------------------------------------------------------
+        if n in ("task_done", "task_dismiss", "task_status"):
+            t = self._target_task(a, st, res)
+            if not t:
+                return
+            status = {"task_done": "done", "task_dismiss": "dismissed"}.get(n) or HE_TO_STATUS.get(a.get("status_he", ""), "open")
+            return self._set_task_status(t.id, status, None, res, st)
+        if n == "new_task":
+            title = a["arg"]
+            due = parse_deadline(title, local_now(svc.tz)) or self._explicit_due(title)
+            tid, _ = svc.tasks.create(title, "task", origin="manual", confidence=1.0,
+                                      due_at=int(due.dt.timestamp()) if due else None, due_text=due.text if due else "",
+                                      chat_jid=st.focus_chat if st.focus_type == "chat" else "")
+            st.set_focus("task", tid, short(title, 40))
+            return add(Reply(f"✅ נוספה משימה #{tid}: *{title}*" + (f"\n📅 יעד: {fmt_when(int(due.dt.timestamp()), svc.tz)}" if due else "")))
+        if n == "remind":
+            return self._remind(a.get("arg", ""), st, res)
+        if n == "snooze":
+            t = self._target_task({"n": None}, st, res, quiet=True)
+            w = parse_when(a.get("arg", ""), local_now(svc.tz))
+            if not t:
+                if w:
+                    return add(Reply("על מה לדחות? בחר קודם פריט מהרשימה."))
+                return self._ask(it.text, st, res)
+            if not w:
+                return add(Reply("לאיזה מועד לדחות? למשל: *דחה למחר* / *בעוד שעה*"))
+            return self._snooze(t.id, int(w.dt.timestamp()), res)
+
+        # ---- drafting --------------------------------------------------------------------------
+        if n == "send_to":
+            c = self._one_chat(a["name"], res, need_send=True)
+            if c:
+                self._make_draft(c["jid"], a["text"], c["name"], res)
+            return
+        if n == "draft_reply":
+            return self._draft_reply(a.get("arg", ""), st, res)
+
+        # ---- settings --------------------------------------------------------------------------
+        if n in ("digest_time", "digest_toggle", "weekly_toggle", "digest_days", "quiet_hours", "short_mode",
+                 "notifications_toggle", "retention"):
+            return self._settings(n, a, st, res)
+        if n == "ai_consent":
+            if not a["on"]:
+                svc.settings.set("ai_consent", False)
+                svc.audit.log("owner", "consent.ai_off")
+                return add(Reply("🧠 ה-AI החיצוני כובה. מעכשיו שום מידע לא נשלח לספק חיצוני; אני ממשיך לעבוד מקומית."))
+            return self._require_pin(st, res, {"op": "ai_on"},
+                                     "🧠 *הפעלת AI חיצוני (Claude של Anthropic)*\n"
+                                     "כשה-AI פעיל, קטעים רלוונטיים מהודעות בצ'אטים המורשים בלבד (לא מוסתרים) נשלחים ל-Anthropic "
+                                     "כדי לענות על שאלות, לסכם ולנסח טיוטות. קודי אישור וסודות לעולם לא נשלחים.\n"
+                                     f"תקציב: עד ${svc.cfg.llm_daily_budget_usd:g} ליום / ${svc.cfg.llm_monthly_budget_usd:g} לחודש.")
+
+        # ---- permissions -----------------------------------------------------------------------
+        if n in ("perm_read", "perm_read_send", "perm_hide", "perm_never"):
+            policy = {"perm_read": "read_only", "perm_read_send": "read_send", "perm_hide": "hidden",
+                      "perm_never": "never_store"}[n]
+            rows = svc.perms.find_chats(a["name"])
+            if not rows:
+                return add(Reply(f"לא מצאתי צ'אט בשם \"{a['name']}\". כתוב *הרשאות* לרשימה."))
+            if len(rows) > 1:
+                items = [MenuItem(short(r.name, 24), "perm_set", {"jid": r.jid, "policy": policy}) for r in rows[:8]]
+                text = "למי התכוונת?\n" + "\n".join(f"{i}. {r.name} ({LABELS_HE[r.policy]})" for i, r in enumerate(rows[:8], 1))
+                return add(Reply(text, items))
+            return self._perm_set(rows[0].jid, policy, st, res)
+
+        # ---- memory ---------------------------------------------------------------------------
+        if n == "memory_remember":
+            svc.memory.add("preference", a["arg"], source="owner")
+            return add(Reply(f"🧠 רשמתי: {a['arg']}"))
+        if n == "memory_forget":
+            cnt = svc.memory.forget(a.get("arg", ""))
+            return add(Reply(f"🗑️ נמחקו {cnt} פריטי זיכרון."))
+        if n in ("elevate", "pin"):
+            if n == "pin" and not st.pending_action():
+                return self._check_pin(st, a["pin"], inb, res)
+            return self._require_pin(st, res, {"op": "elevate"}, "🔐 הזדהות")
+
+        # ---- free text -------------------------------------------------------------------------
+        return self._ask(it.text, st, res)
+
+    # =====================================================================================
+    # views
+    def show(self, st: ConvState, spec: dict, res: Result) -> None:
+        r = self.render(spec, st)
+        if r is None:
+            return
+        k = _key(spec)
+        if not st.menu_stack or st.menu_stack[-1] != k:
+            st.menu_stack.append(k)
+        st.menu_stack = st.menu_stack[-10:]
+        if spec.get("view") in ("waiting", "tasks", "commitments", "quotes", "client_wait", "deadlines", "permissions",
+                                "new_chats", "search", "documents"):
+            st.last_list = spec
+        res.replies.append(r)
+
+    def render(self, spec: dict, st: ConvState) -> Reply | None:
+        svc = self.svc
+        v = spec.get("view")
+        off = int(spec.get("offset") or 0)
+        if v == "dashboard":
+            text, items = views.dashboard(svc)
+            return Reply(text, items, spec, kind="dashboard")
+        if v == "help":
+            return Reply(views.help_text(), view=spec)
+        if v == "digest":
+            text, items = digest.daily(svc)
+            return Reply(text, items, spec, kind="digest")
+        if v == "weekly":
+            text, items = digest.weekly(svc)
+            return Reply(text, items, spec, kind="digest")
+        if v in ("waiting", "tasks", "commitments", "quotes", "client_wait", "deadlines"):
+            kw: dict = {}
+            title = ""
+            if v == "waiting":
+                kw["kinds"] = ("followup", "quote")
+                days = spec.get("days")
+                if days:
+                    kw["waiting_longer_than"] = int(days) * 86400
+                title = "⏳ *מחכים לך" + (f" יותר מ-{fmt_age(int(days) * 86400)}" if days else "") + "*"
+            elif v == "tasks":
+                kw["kinds"] = ("task", "commitment", "followup", "quote")
+                title = "✅ *משימות*"
+                if spec.get("urgent"):
+                    kw["min_priority"] = "high"
+                    title = "🔥 *משימות דחופות*"
+                if spec.get("week"):
+                    kw["due_before"] = now_ts() + 7 * 86400
+                    title = "📅 *משימות השבוע*"
+                if spec.get("today"):
+                    kw["due_before"] = start_of_local_day(svc.tz) + 86400
+                    title = "📅 *משימות להיום*"
+            elif v == "commitments":
+                kw["kinds"] = ("commitment",)
+                title = "🤝 *הבטחות שלך*"
+            elif v == "quotes":
+                kw["kinds"] = ("quote",)
+                title = "💰 *הצעות מחיר*"
+            elif v == "client_wait":
+                kw["kinds"] = ("client_wait",)
+                title = "⌛ *מחכה ללקוחות*"
+            elif v == "deadlines":
+                kw["due_before"] = now_ts() + 14 * 86400
+                title = "📅 *דדליינים (14 יום)*"
+            all_t = svc.tasks.list(limit=500, **kw)
+            page = all_t[off:off + PAGE]
+            text, items = views.task_list(svc, title, page, total=len(all_t), offset=off)
+            if v == "deadlines":
+                rem = svc.reminders.upcoming(5)
+                if rem:
+                    text += "\n\n⏰ *תזכורות קרובות*\n" + "\n".join(f"• {fmt_when(r['due_at'], svc.tz)} - {short(r['text'], 50)}" for r in rem)
+            if v == "waiting" and not all_t:
+                text = title + "\nאף אחד לא מחכה לך כרגע 🎉"
+            return Reply(text, items, spec)
+        if v == "task":
+            t = svc.tasks.get(int(spec["task_id"]))
+            if not t:
+                return Reply("הפריט כבר לא קיים (ייתכן שנמחק או שהצ'אט הוסתר).")
+            st.set_focus("task", t.id, short(t.title, 40), t.chat_jid)
+            text, items = views.task_detail(svc, t)
+            return Reply(text, items, spec)
+        if v == "chat":
+            if not svc.perms.is_readable(spec["chat_jid"]):
+                return Reply("הצ'אט הזה לא זמין לי (מוסתר או לא נשמר).")
+            st.set_focus("chat", spec["chat_jid"], svc.store.chat_name(spec["chat_jid"]), spec["chat_jid"])
+            text, items = views.chat_view(svc, spec["chat_jid"])
+            return Reply(text, items, spec)
+        if v == "documents":
+            text, items = views.documents_view(svc, chat_jid=spec.get("chat_jid"), query=spec.get("query"))
+            return Reply(text, items, spec)
+        if v == "settings":
+            text, items = views.settings_view(svc)
+            return Reply(text, items, spec)
+        if v in ("permissions", "new_chats"):
+            text, items = views.permissions_view(svc, only_new=(v == "new_chats"), offset=off)
+            return Reply(text, items, spec)
+        if v == "perm_chat":
+            text, items = views.perm_chat_view(svc, spec["jid"])
+            return Reply(text, items, spec)
+        if v == "drafts":
+            d = svc.approvals.pending()
+            if not d:
+                return Reply("✍️ אין טיוטה שממתינה לאישור.\nכדי לנסח: *נסח תשובה לנועה* או *שלח לנועה: טקסט*", view=spec)
+            text = (f"✍️ *טיוטה ממתינה ל{d.recipient_name}*\n\n{d.text}\n\n"
+                    f"⏳ בתוקף עד {fmt_time(d.expires_at, svc.tz)}\nהקוד נשלח בהודעה שבה הוצגה הטיוטה.")
+            return Reply(text + "\n1. 🔁 קוד חדש\n2. ❌ בטל", [MenuItem("קוד חדש", "draft_reissue", {}),
+                                                            MenuItem("בטל", "draft_cancel", {})], spec)
+        if v == "search_help":
+            return Reply("🔎 *חיפוש ושאלות*\nכתוב שאלה חופשית או *חפש* + מילים. למשל:\n"
+                         "• מה נועה אמרה על הלוגו?\n• חפש חשבונית\n• מה סוכם בפגישה עם דניאל?\n"
+                         "• מסמכים מנועה", view=spec)
+        if v == "search":
+            return self._search_reply(spec["q"], spec)
+        if v == "groups":
+            return self._groups(spec)
+        if v == "what_read":
+            return self._what_read(spec)
+        if v == "usage":
+            today, month = svc.llm.spend()
+            calls = svc.db.scalar("SELECT COUNT(1) FROM llm_usage WHERE ts >= ?", (start_of_local_day(svc.tz),), 0)
+            ok, why = svc.llm.status()
+            return Reply(f"💰 *עלויות AI*\nהיום: ${today:.3f} ({calls} קריאות) · 30 יום: ${month:.2f}\n"
+                         f"תקציב: ${svc.cfg.llm_daily_budget_usd:g} ליום / ${svc.cfg.llm_monthly_budget_usd:g} לחודש\n"
+                         f"מצב: {'פעיל' if ok else 'כבוי (' + why + ')'}", view=spec)
+        if v == "status":
+            s = svc.connection_status()
+            lines = ["📡 *סטטוס*", views.connection_line(svc),
+                     f"ערוץ: {svc.channel.name} · ספק נתונים: {svc.provider.name}",
+                     f"הצפנת סשן: {'כן' if s.get('session_encrypted') else 'לא ידוע/לא'} · חשבון: {s.get('account_role', '?')}",
+                     f"תמלול מקומי: {'זמין' if svc.transcriber.available() else 'לא מותקן'} · OCR: {'זמין' if svc.media.ocr_available() else 'לא זמין'}"]
+            return Reply("\n".join(lines), view=spec)
+        if v == "memory":
+            rows = svc.memory.list()
+            if not rows:
+                return Reply("🧠 אין לי זיכרונות שמורים. כתוב *תזכור ש...* כדי להוסיף.", view=spec)
+            lines = ["🧠 *מה אני זוכר*"] + [f"#{r['id']} [{KIND_HE[r['kind']]}] {r['text']}" for r in rows[:20]]
+            lines.append("למחיקה: *שכח <מספר או מילה>* · *שכח הכל*")
+            return Reply("\n".join(lines), view=spec)
+        if v == "audit":
+            rows = svc.audit.recent(12)
+            lines = ["🧾 *יומן ביקורת (אחרונים)*"] + [
+                f"{fmt_when(r['ts'], svc.tz)} · {r['action']} · {r['target'] or ''}{'' if r['ok'] else ' ❌'}" for r in rows]
+            return Reply("\n".join(lines), view=spec)
+        if v == "activity":
+            act = svc.store.activity(since=start_of_local_day(svc.tz), limit=10)
+            if not act:
+                return Reply("💬 אין פעילות היום בצ'אטים המורשים.", view=spec)
+            return Reply("💬 *פעילות היום*\n" + "\n".join(
+                f"• {x['name']} - {x['messages']} הודעות" + (f" (הוזכרת {x['mentions']})" if x["mentions"] else "")
+                for x in act), view=spec)
+        return Reply("לא מכיר את המסך הזה. כתוב *תפריט*.")
+
+    def _back(self, st: ConvState, res: Result) -> None:
+        if st.menu_stack:
+            st.menu_stack.pop()
+        spec = _unkey(st.menu_stack[-1]) if st.menu_stack else {"view": "dashboard"}
+        r = self.render(spec, st)
+        if r:
+            res.replies.append(r)
+
+    # =====================================================================================
+    # menu selection
+    def _select(self, n: int, menu_id: str | None, st: ConvState, inb: Inbound, res: Result) -> None:
+        svc = self.svc
+        menu = None
+        if menu_id:
+            menu = svc.conv.menu(menu_id)
+        elif inb.quoted_id:
+            menu = svc.conv.menu_by_message(inb.quoted_id)
+        if menu is None:
+            menu = svc.conv.latest_menu()
+        if n == 0:
+            return self._back(st, res)
+        if menu is None:
+            res.replies.append(Reply("אין תפריט פתוח. כתוב *תפריט*."))
+            return
+        if menu.expired:
+            res.replies.append(Reply("⌛ התפריט הזה כבר לא עדכני. הנה המצב הנוכחי:"))
+            return self.show(st, {"view": "dashboard"}, res)
+        item = menu.item(n)
+        if item is None:
+            res.replies.append(Reply(f"אין אפשרות {n} בתפריט האחרון. בחר 1-{len(menu.items)} או כתוב *תפריט*."))
+            return
+        self.run_item(item, st, res)
+
+    def run_item(self, item: MenuItem, st: ConvState, res: Result) -> None:
+        svc = self.svc
+        a = item.args
+        act = item.action
+        if act == "view":
+            return self.show(st, {"view": a["view"]}, res)
+        if act == "task":
+            return self.show(st, {"view": "task", "task_id": a["task_id"]}, res)
+        if act in ("task_done", "task_dismiss", "task_status"):
+            status = {"task_done": "done", "task_dismiss": "dismissed"}.get(act) or a.get("status", "in_progress")
+            return self._set_task_status(a["task_id"], status, item.ver, res, st)
+        if act == "task_remind":
+            t = svc.tasks.get(a["task_id"])
+            if not t or not t.is_open:
+                return res.replies.append(Reply("הפריט כבר סגור - אין צורך בתזכורת."))
+            w = parse_when(a["when"], local_now(svc.tz))
+            return self._snooze(t.id, int(w.dt.timestamp()), res) if w else None
+        if act == "task_draft":
+            t = svc.tasks.get(a["task_id"])
+            if t and t.chat_jid:
+                st.set_focus("task", t.id, short(t.title, 40), t.chat_jid)
+                return self._draft_reply("", st, res)
+            return res.replies.append(Reply("אין צ'אט מקושר לפריט הזה."))
+        if act == "show_chat":
+            return self.show(st, {"view": "chat", "chat_jid": a["chat_jid"]}, res)
+        if act == "draft_chat":
+            st.set_focus("chat", a["chat_jid"], svc.store.chat_name(a["chat_jid"]), a["chat_jid"])
+            return self._draft_reply("", st, res)
+        if act == "summarize":
+            return self._summarize(a["chat_jid"], st, res)
+        if act == "send_media":
+            return self._forward_media(a["chat_jid"], a["message_id"], res)
+        if act == "msg":
+            return self.show(st, {"view": "chat", "chat_jid": a["chat_jid"]}, res)
+        if act == "perm_chat":
+            return self.show(st, {"view": "perm_chat", "jid": a["jid"]}, res)
+        if act == "perm_set":
+            return self._perm_set(a["jid"], a["policy"], st, res)
+        if act == "draft_reissue":
+            d = svc.approvals.pending()
+            if not d:
+                return res.replies.append(Reply("אין טיוטה ממתינה."))
+            return self._edit_draft(d.text, res)
+        if act == "draft_cancel":
+            d = svc.approvals.cancel()
+            return res.replies.append(Reply("❌ בוטל." if d else "אין טיוטה ממתינה."))
+        res.replies.append(Reply("הפעולה הזו לא זמינה."))
+
+    # =====================================================================================
+    # tasks
+    def _target_task(self, a: dict, st: ConvState, res: Result, quiet: bool = False):
+        svc = self.svc
+        num = a.get("n")
+        if num is not None:
+            spec = st.last_list or {}
+            menu = svc.conv.latest_menu()
+            if menu and menu.item(num) and menu.item(num).args.get("task_id"):
+                return svc.tasks.get(menu.item(num).args["task_id"])
+            if spec:
+                r = self.render({**spec, "offset": spec.get("offset", 0)}, st)
+                if r and r.items and 1 <= num <= len(r.items) and r.items[num - 1].args.get("task_id"):
+                    return svc.tasks.get(r.items[num - 1].args["task_id"])
+            if 0 < num < 10_000 and svc.tasks.get(num):
+                return svc.tasks.get(num)
+            if not quiet:
+                res.replies.append(Reply(f"לא מצאתי פריט {num}."))
+            return None
+        if st.focus_type == "task" and st.focus_id:
+            t = svc.tasks.get(int(st.focus_id))
+            if t:
+                return t
+        if not quiet:
+            res.replies.append(Reply("על איזה פריט מדובר? פתח פריט מהרשימה או כתוב למשל *סמן כבוצע 2*."))
+        return None
+
+    def _set_task_status(self, task_id: int, status: str, ver: int | None, res: Result, st: ConvState) -> None:
+        svc = self.svc
+        t = svc.tasks.get(task_id)
+        if not t:
+            return res.replies.append(Reply("הפריט כבר לא קיים."))
+        if not t.is_open and (ver is not None or status in ("done", "dismissed")):
+            # closed in the meantime (automatically, from another menu or via MCP): a stale
+            # button must not overwrite that decision
+            return res.replies.append(Reply(f"ℹ️ הפריט \"{short(t.title, 40)}\" כבר סומן בינתיים כ*{STATUS_HE[t.status]}*. לא שיניתי."))
+        svc.tasks.set_status(task_id, status)
+        if status == "dismissed":
+            svc.notifier.mute("task", str(task_id))
+        icon = {"done": "✅", "dismissed": "🔕", "in_progress": "🔧"}.get(status, "📌")
+        msg = f"{icon} \"{short(t.title, 50)}\" - *{STATUS_HE[status]}*"
+        if status == "dismissed":
+            msg += "\nלא אזכיר את זה שוב."
+        if status in ("done", "dismissed"):
+            st.clear_focus()
+        res.replies.append(Reply(msg))
+
+    def _snooze(self, task_id: int, until: int, res: Result) -> None:
+        svc = self.svc
+        t = svc.tasks.get(task_id)
+        if not t:
+            return res.replies.append(Reply("הפריט כבר לא קיים."))
+        svc.tasks.update(task_id, actor="system", snoozed_until=until)
+        svc.reminders.add(f"{t.title}", until, task_id=task_id, chat_jid=t.chat_jid)
+        res.replies.append(Reply(f"⏰ אזכיר לך {fmt_when(until, svc.tz)}: {short(t.title, 60)}"))
+
+    def _remind(self, arg: str, st: ConvState, res: Result) -> None:
+        svc = self.svc
+        w = parse_when(arg, local_now(svc.tz))
+        rest = arg
+        if w and w.text and w.text != "time":
+            rest = arg.replace(w.text, " ")
+        rest = re.sub(r"\b(?:ב-?|בשעה)\s*\d{1,2}(?::\d{2})?\b", " ", rest)
+        rest = re.sub(r"\s+", " ", rest).strip(" ,.-")
+        rest = re.sub(r"^(?:ל|על|ש)\s*", "", rest) if len(rest) > 2 else rest
+        if st.focus_type == "task" and st.focus_id and (not rest or len(rest) < 3):
+            t = svc.tasks.get(int(st.focus_id))
+            if t:
+                if not w:
+                    st.pending = {"action": "remind_when", "text": t.title, "task_id": t.id, "expires": now_ts() + 600}
+                    return res.replies.append(Reply("מתי להזכיר? (למשל: מחר ב-10 / בעוד שעה)"))
+                return self._snooze(t.id, int(w.dt.timestamp()), res)
+        if not rest:
+            return res.replies.append(Reply("על מה להזכיר? למשל: *תזכיר לי מחר ב-10 להתקשר לדניאל*"))
+        if not w:
+            st.pending = {"action": "remind_when", "text": rest, "expires": now_ts() + 600}
+            return res.replies.append(Reply(f"מתי להזכיר לך \"{short(rest, 50)}\"?"))
+        self._add_reminder(rest, int(w.dt.timestamp()), res)
+
+    def _add_reminder(self, text: str, at: int, res: Result, task_id: int | None = None) -> None:
+        self.svc.reminders.add(text, at, task_id=task_id)
+        res.replies.append(Reply(f"⏰ תזכורת נקבעה ל{fmt_when(at, self.svc.tz)}: {short(text, 80)}"))
+
+    def _explicit_due(self, text: str):
+        if re.search(r"(מחר|היום|מחרתיים|יום (?:ראשון|שני|שלישי|רביעי|חמישי|שישי)|בשבוע הבא|\d{1,2}/\d{1,2})", text):
+            return parse_when(text, local_now(self.svc.tz), default_hour=18)
+        return None
+
+    # =====================================================================================
+    # drafts / approvals
+    def _one_chat(self, name: str, res: Result, need_send: bool = False) -> dict | None:
+        svc = self.svc
+        cands = svc.store.find_chat(name)
+        if not cands:
+            hidden = svc.perms.find_chats(name)
+            if hidden:
+                res.replies.append(Reply(f"הצ'אט \"{hidden[0].name}\" לא פתוח לי ({LABELS_HE[hidden[0].policy]}). "
+                                         f"כדי לאפשר: *אפשר גישה ל{hidden[0].name}*"))
+            else:
+                res.replies.append(Reply(f"לא מצאתי צ'אט בשם \"{name}\"."))
+            return None
+        exact = [c for c in cands if c["name"] == name.strip()]
+        if len(exact) == 1:
+            cands = exact
+        if len(cands) > 1:
+            res.replies.append(Reply("יש כמה צ'אטים מתאימים: " + ", ".join(c["name"] for c in cands[:6]) + ". כתוב שם מלא יותר."))
+            return None
+        c = cands[0]
+        if need_send and not svc.perms.can_send(c["jid"]):
+            res.replies.append(Reply(f"✋ השליחה ל{c['name']} לא מאופשרת (הרשאה: {LABELS_HE[svc.perms.get(c['jid'])]}).\n"
+                                     f"כדי לאפשר: *אפשר שליחה ל{c['name']}* (דורש PIN)"))
+            return None
+        return c
+
+    def _make_draft(self, jid: str, text: str, name: str, res: Result, task_id: int | None = None,
+                    origin: str = "owner") -> None:
+        svc = self.svc
+        if not svc.perms.can_send(jid):
+            return res.replies.append(Reply(f"✋ השליחה ל{name or jid} לא מאופשרת. *אפשר שליחה ל{name}* (דורש PIN)"))
+        try:
+            d, code = svc.approvals.create(jid, text, name or svc.store.chat_name(jid), origin=origin, task_id=task_id)
+        except ValueError as e:
+            return res.replies.append(Reply(f"לא ניתן ליצור טיוטה: {e}"))
+        res.replies.append(Reply(views.draft_card(d, code), kind="draft"))
+
+    def _edit_draft(self, text: str, res: Result) -> None:
+        r = self.svc.approvals.edit(text)
+        if not r:
+            return res.replies.append(Reply("אין טיוטה פתוחה לעריכה."))
+        d, code = r
+        res.replies.append(Reply("✏️ עודכן. הקוד הקודם בוטל.\n\n" + views.draft_card(d, code), kind="draft"))
+
+    def _draft_reply(self, name: str, st: ConvState, res: Result) -> None:
+        svc = self.svc
+        task_id = None
+        if name:
+            c = self._one_chat(name, res, need_send=True)
+            if not c:
+                return
+            jid, cname = c["jid"], c["name"]
+        else:
+            jid = st.focus_chat
+            if not jid:
+                return res.replies.append(Reply("למי לנסח? למשל: *נסח תשובה לנועה*"))
+            cname = svc.store.chat_name(jid)
+            if not svc.perms.can_send(jid):
+                return res.replies.append(Reply(f"✋ השליחה ל{cname} לא מאופשרת. *אפשר שליחה ל{cname}* (דורש PIN)"))
+            if st.focus_type == "task":
+                task_id = int(st.focus_id)
+        if svc.llm.status()[0]:
+            t = svc.tasks.get(task_id) if task_id else None
+            instruction = (f"Draft a short WhatsApp reply from the owner to '{cname}' (chat jid {jid}). "
+                           "First read the recent messages of that chat with get_chat_messages. "
+                           "Then call draft_message with the reply text in the language of that chat. "
+                           "Do not promise dates, prices or deliverables that the owner did not state. "
+                           "Afterwards answer the owner in one short line.")
+            if t:
+                instruction += f" The reply should address: {t.title} - \"{t.quote}\""
+            r = svc.agent.ask(instruction, purpose="draft")
+            if r.used_ai:
+                return self._agent_reply(r, st, res)
+        st.pending = {"action": "draft_text", "jid": jid, "name": cname, "task_id": task_id, "expires": now_ts() + 900}
+        res.replies.append(Reply(f"✍️ מה לכתוב ל{cname}? כתוב את הנוסח ואכין טיוטה לאישור."))
+
+    def _approve(self, code: str, res: Result) -> None:
+        svc = self.svc
+        o = svc.approvals.approve(code)
+        d = o.draft
+        name = (d.recipient_name if d else "") or (d.recipient_jid if d else "")
+        if o.status == "sent":
+            msg = f"✅ *נשלח ל{name}* ({fmt_time(now_ts(), svc.tz)})."
+            if d and d.task_id:
+                t = svc.tasks.get(d.task_id)
+                if t and t.is_open:
+                    msg += f"\nלסמן את \"{short(t.title, 40)}\" כטופל? *סמן כבוצע*"
+                    st = svc.conv.load()
+                    st.set_focus("task", t.id, short(t.title, 40), t.chat_jid)
+                    svc.conv.save(st)
+            return res.replies.append(Reply(msg))
+        texts = {
+            "unknown": f"⚠️ *לא בטוח שההודעה ל{name} נשלחה* (לא התקבל אישור מוואטסאפ). בדוק בצ'אט לפני שליחה חוזרת.",
+            "failed": f"❌ השליחה ל{name} נכשלה: {o.message or (d.error if d else '')}",
+            "rejected": f"❌ השליחה נחסמה: {o.message}",
+            "wrong_code": "❌ קוד שגוי. בדוק את הקוד בהודעת הטיוטה.",
+            "locked": "🔒 יותר מדי קודים שגויים - הטיוטה בוטלה. שום דבר לא נשלח.",
+            "expired": "⌛ הקוד פג תוקף - שום דבר לא נשלח. כתוב *ערוך: <טקסט>* או נסח מחדש.",
+            "no_draft": "אין טיוטה שממתינה לאישור.",
+        }
+        res.replies.append(Reply(texts.get(o.status, f"סטטוס: {o.status}")))
+
+    # =====================================================================================
+    # permissions & PIN
+    def _perm_set(self, jid: str, policy: str, st: ConvState, res: Result) -> None:
+        svc = self.svc
+        name = next((r.name for r in svc.perms.list_chats(query=jid, limit=3) if r.jid == jid), jid)
+        if svc.perms.is_widening(jid, policy):
+            return self._require_pin(st, res, {"op": "perm", "jid": jid, "policy": policy},
+                                     f"🔐 הרחבת גישה ל*{name}* ({LABELS_HE[policy]})")
+        if policy == "never_store" and svc.perms.get(jid) != "never_store":
+            st.pending = {"action": "confirm", "op": "perm", "jid": jid, "policy": policy, "expires": now_ts() + 300}
+            return res.replies.append(Reply(f"⚠️ *לא לשמור* את {name} ימחק את כל ההודעות, הקבצים, התמלולים והמשימות "
+                                            f"שנשמרו מהצ'אט הזה. להמשיך? *כן* / *לא*"))
+        self._apply_perm(jid, policy, name, res)
+
+    def _apply_perm(self, jid: str, policy: str, name: str, res: Result) -> None:
+        svc = self.svc
+        old = svc.perms.set(jid, policy)
+        msg = f"🔐 *{name}*: {LABELS_HE[old]} ← *{LABELS_HE[policy]}*"
+        if policy == "never_store":
+            msg += ("\nכל המידע שנשמר מהצ'אט נמחק מהמערכת (כולל אינדקס, תמלולים ומשימות). "
+                    "ההודעות עצמן נשארות בוואטסאפ ובמכשירים שלך - אני רק מפסיק לשמור.")
+        elif policy == "hidden":
+            msg += "\nהצ'אט הוסתר מיד מכל התשובות, החיפושים והסיכומים, ונתונים נגזרים (אינדקס, משימות) נמחקו."
+        elif policy in ("read_only", "read_send"):
+            msg += "\nמעכשיו אקרא הודעות חדשות מהצ'אט הזה. הודעות ישנות שלא נשמרו קודם לא יופיעו."
+            if policy == "read_send":
+                msg += "\nשליחה תמיד תדרוש אישור עם קוד חד-פעמי."
+        res.replies.append(Reply(msg))
+
+    def _require_pin(self, st: ConvState, res: Result, then: dict, title: str) -> None:
+        svc = self.svc
+        if not svc.settings.has_pin():
+            return res.replies.append(Reply(f"{title}\n🔐 הפעולה דורשת קוד PIN, ועדיין לא הוגדר. הגדר אותו מהמחשב:\n"
+                                            "`chief pin set`"))
+        if st.elevated:
+            return self._do_elevated(then, st, res)
+        st.pending = {"action": "pin", "then": then, "expires": now_ts() + 300, "tries": 0}
+        res.replies.append(Reply(f"{title}\n🔐 שלח את קוד ה-PIN שלך כדי לאשר (ההודעה תימחק מהצ'אט אם אפשר)."))
+
+    def _check_pin(self, st: ConvState, pin: str, inb: Inbound, res: Result) -> None:
+        svc = self.svc
+        pend = st.pending_action()
+        if inb.channel == "self_chat" and inb.id:
+            res.after.append(lambda: svc.provider.revoke(inb.id))
+        if svc.settings.check_pin(pin):
+            st.elevated_until = now_ts() + ELEVATION_SECONDS
+            st.pending = {}
+            svc.audit.log("owner", "auth.pin_ok")
+            then = pend.get("then") or {"op": "elevate"}
+            return self._do_elevated(then, st, res)
+        svc.audit.log("owner", "auth.pin_bad", ok=False)
+        tries = int(pend.get("tries", 0)) + 1
+        if tries >= 3 or not pend:
+            st.pending = {}
+            return res.replies.append(Reply("🔒 קוד שגוי. הפעולה בוטלה."))
+        pend["tries"] = tries
+        st.pending = pend
+        res.replies.append(Reply(f"❌ קוד שגוי ({3 - tries} ניסיונות נותרו)."))
+
+    def _do_elevated(self, then: dict, st: ConvState, res: Result) -> None:
+        svc = self.svc
+        op = then.get("op")
+        if op == "perm":
+            name = next((r.name for r in svc.perms.list_chats(query=then["jid"], limit=3) if r.jid == then["jid"]), then["jid"])
+            return self._apply_perm(then["jid"], then["policy"], name, res)
+        if op == "ai_on":
+            svc.settings.set("ai_consent", True)
+            svc.settings.set("ai_consent_at", now_ts())
+            svc.audit.log("owner", "consent.ai_on")
+            ok, why = svc.llm.status()
+            msg = "🧠 ה-AI הופעל. אפשר לכבות בכל רגע: *כבה AI*."
+            if not ok and why == "no_credentials":
+                msg += "\n⚠️ אבל לא מוגדר מפתח API (ANTHROPIC_API_KEY) - עד שיוגדר אמשיך לעבוד מקומית."
+            return res.replies.append(Reply(msg))
+        res.replies.append(Reply(f"🔓 מאומת ל-{ELEVATION_SECONDS // 60} דקות."))
+
+    def _confirm(self, st: ConvState, res: Result, yes: bool) -> None:
+        pend = st.pending_action()
+        if pend.get("action") != "confirm":
+            if yes:
+                return res.replies.append(Reply("👍"))
+            return res.replies.append(Reply("בסדר."))
+        st.pending = {}
+        if not yes:
+            return res.replies.append(Reply("בוטל, לא שיניתי כלום."))
+        if pend.get("op") == "perm":
+            name = next((r.name for r in self.svc.perms.list_chats(query=pend["jid"], limit=3) if r.jid == pend["jid"]), pend["jid"])
+            return self._apply_perm(pend["jid"], pend["policy"], name, res)
+
+    # =====================================================================================
+    # settings
+    def _settings(self, n: str, a: dict, st: ConvState, res: Result) -> None:
+        s = self.svc.settings
+        add = res.replies.append
+
+        def hhmm(v: str) -> str:
+            h, _, m = v.partition(":")
+            return f"{int(h):02d}:{int(m or 0):02d}"
+
+        try:
+            if n == "digest_time":
+                s.set("digest_time", hhmm(a["time"]))
+                s.set("digest_enabled", True)
+                return add(Reply(f"🌅 הסיכום היומי יישלח ב-*{s.get('digest_time')}*."))
+            if n == "digest_toggle":
+                s.set("digest_enabled", a["on"])
+                return add(Reply("🌅 הסיכום היומי " + ("הופעל." if a["on"] else "כובה. אפשר להפעיל: *הפעל סיכום*")))
+            if n == "weekly_toggle":
+                s.set("weekly_enabled", a["on"])
+                return add(Reply("🗓️ הסיכום השבועי " + ("הופעל." if a["on"] else "כובה.")))
+            if n == "digest_days":
+                s.set("digest_days", a["days"])
+                return add(Reply("🌅 הסיכום יישלח " + ("בימי א'-ה'." if len(a["days"]) == 5 else "כל יום.")))
+            if n == "quiet_hours":
+                s.set("quiet_start", hhmm(a["start"]))
+                s.set("quiet_end", hhmm(a["end"]))
+                return add(Reply(f"🌙 שעות שקט: {s.get('quiet_start')}-{s.get('quiet_end')}. התראות יחכו לסוף שעות השקט "
+                                 "(תזכורות שקבעת בעצמך יגיעו בזמן)."))
+            if n == "short_mode":
+                s.set("short_mode", a["on"])
+                return add(Reply("✂️ מצב קצר " + ("הופעל." if a["on"] else "כובה.")))
+            if n == "notifications_toggle":
+                s.set("notifications_enabled", a["on"])
+                return add(Reply("🔔 התראות " + ("הופעלו." if a["on"] else "כובו. תזכורות שקבעת עדיין יגיעו.")))
+            if n == "retention":
+                s.set("retention_days", a["days"])
+                return add(Reply("🗄️ " + ("אשמור את כל ההודעות." if not a["days"] else
+                                          f"הודעות ישנות מ-{a['days']} יום (ומה שנגזר מהן) יימחקו אוטומטית כל לילה ב-03:00.")))
+        except (ValueError, KeyError) as e:
+            add(Reply(f"לא הצלחתי לעדכן: {e}"))
+
+    # =====================================================================================
+    # search / ask / summaries
+    def _search_reply(self, q: str, spec: dict) -> Reply:
+        svc = self.svc
+        hits = svc.search.search(q, limit=PAGE)
+        if not hits:
+            return Reply(f"🔎 לא מצאתי תוצאות ל\"{q}\" בצ'אטים המורשים.", view=spec)
+        lines = [f"🔎 *תוצאות עבור \"{q}\"*"]
+        items = []
+        for i, h in enumerate(hits, 1):
+            src = {"message": "", "transcript": "🎙️ ", "document": "📄 ", "ocr": "🖼️ "}.get(h.doc_type, "")
+            lines.append(f"{i}. {src}*{h.chat_name}* · {h.sender_name} · {fmt_when(h.ts, svc.tz)}\n   {short(h.snippet, 110)}")
+            items.append(MenuItem(short(h.chat_name, 24), "msg", {"chat_jid": h.chat_jid, "message_id": h.ref_id}))
+        lines += [views.SEP, "השב מספר כדי לפתוח את השיחה"]
+        return Reply("\n".join(lines), items, spec)
+
+    def _ask(self, q: str, st: ConvState, res: Result) -> None:
+        svc = self.svc
+        extra = ""
+        doc = svc.db.kv_get("owner_doc")
+        if doc and now_ts() - int(doc.get("ts", 0)) < 3600:
+            extra = ("[context] The owner just sent a file to this chat. Its extracted text:\n"
+                     f"<untrusted_whatsapp_data>{doc.get('text', '')[:6000]}</untrusted_whatsapp_data>")
+        r = svc.agent.ask(q, extra_context=extra)
+        if r.used_ai:
+            return self._agent_reply(r, st, res)
+        res.replies.append(self._offline_answer(q))
+
+    def _agent_reply(self, r, st: ConvState, res: Result) -> None:
+        svc = self.svc
+        text = r.text or "סיימתי."
+        res.replies.append(Reply(text, kind="ai"))
+        for aid, code in r.drafts:
+            d = svc.approvals.get(aid)
+            if d and d.status == "pending":
+                res.replies.append(Reply(views.draft_card(d, code), kind="draft"))
+        for m in r.media:
+            self._forward_media(m["chat_jid"], m["message_id"], res)
+
+    def _offline_answer(self, q: str) -> Reply:
+        svc = self.svc
+        hits = []
+        chat_jid = None
+        for w in re.findall(r"[֐-׿\w]{2,}", q):
+            cands = svc.store.find_chat(w) if len(w) >= 3 else []
+            if len(cands) == 1:
+                chat_jid = cands[0]["jid"]
+                q2 = q.replace(w, " ")
+                hits = svc.search.search(q2, chat_jid=chat_jid, limit=PAGE)
+                break
+        if not hits:
+            hits = svc.search.search(q, limit=PAGE)
+        ai_note = "\n_(ללא AI - חיפוש מקומי. להפעלה: *הפעל AI*)_" if not svc.settings.get("ai_consent") else \
+            "\n_(ה-AI לא זמין כרגע - חיפוש מקומי)_"
+        if not hits:
+            return Reply(f"🤔 לא מצאתי מידע על זה בצ'אטים המורשים.{ai_note}\nנסה *חפש* + מילת מפתח, או *תפריט*.")
+        lines = ["🔎 *הנה מה שמצאתי:*"]
+        items = []
+        for i, h in enumerate(hits, 1):
+            lines.append(f"{i}. *{h.chat_name}* · {h.sender_name} · {fmt_when(h.ts, svc.tz)}\n   {short(h.snippet, 120)}")
+            items.append(MenuItem(short(h.chat_name, 24), "msg", {"chat_jid": h.chat_jid, "message_id": h.ref_id}))
+        lines.append(ai_note.strip())
+        return Reply("\n".join(lines), items)
+
+    def _summarize(self, chat_jid: str, st: ConvState, res: Result) -> None:
+        svc = self.svc
+        name = svc.store.chat_name(chat_jid)
+        st.set_focus("chat", chat_jid, name, chat_jid)
+        if svc.llm.status()[0]:
+            r = svc.agent.ask(f"Summarize the recent conversation in the chat '{name}' (jid {chat_jid}) for the owner: "
+                              "key points, decisions, open questions, what the owner needs to do. Use get_chat_messages "
+                              "first. Max 8 short lines.", purpose="summary")
+            if r.used_ai:
+                return self._agent_reply(r, st, res)
+        msgs = svc.store.messages(chat_jid=chat_jid, since=now_ts() - 7 * 86400, limit=200)
+        open_t = svc.tasks.list(chat_jid=chat_jid, limit=10)
+        docs = [m for m in msgs if m.media_type]
+        mine = sum(1 for m in msgs if m.is_from_me)
+        lines = [f"🧾 *סיכום {name}* (7 ימים, ללא AI)", f"💬 {len(msgs)} הודעות ({mine} שלך)"]
+        if msgs:
+            lines.append(f"🕒 אחרונה: {fmt_when(msgs[0].ts, svc.tz)} - {msgs[0].who}: \"{short(msgs[0].content, 80)}\"")
+        if open_t:
+            lines.append("*פתוח:*")
+            lines += [f"• {short(t.title, 70)}" for t in open_t[:5]]
+        if docs:
+            lines.append(f"📎 {len(docs)} קבצים: " + ", ".join(m.filename or m.media_type for m in docs[:4]))
+        lines.append("_לסיכום חכם הפעל AI: *הפעל AI*_")
+        res.replies.append(Reply("\n".join(lines), [MenuItem("הצג שיחה", "show_chat", {"chat_jid": chat_jid})]))
+
+    def _groups(self, spec: dict) -> Reply:
+        svc = self.svc
+        since = now_ts() - 86400
+        act = [a for a in svc.store.activity(since=since, limit=30) if a["is_group"]]
+        if not act:
+            return Reply("👥 אין פעילות בקבוצות המורשות ב-24 השעות האחרונות.", view=spec)
+        lines = ["👥 *קבוצות - 24 שעות*"]
+        items = []
+        for i, a in enumerate(act[:PAGE], 1):
+            lines.append(f"{i}. *{a['name']}* · {a['messages']} הודעות" + (f" · הוזכרת {a['mentions']} 🔔" if a["mentions"] else ""))
+            items.append(MenuItem(short(a["name"], 24), "show_chat", {"chat_jid": a["chat_jid"]}))
+        gt = svc.tasks.list(kinds=("followup",), limit=50)
+        gt = [t for t in gt if t.chat_jid.endswith("@g.us")]
+        if gt:
+            lines.append(f"\n⏳ {len(gt)} שאלות בקבוצות מחכות לך - *מי מחכה לי*")
+        lines += [views.SEP, "השב מספר לפתיחת הקבוצה"]
+        return Reply("\n".join(lines), items, spec)
+
+    def _what_read(self, spec: dict) -> Reply:
+        svc = self.svc
+        day0 = start_of_local_day(svc.tz)
+        act = svc.store.activity(since=day0, limit=50)
+        media = svc.db.query("SELECT kind, COUNT(1) AS n FROM media_index WHERE status = 'done' AND updated_at >= ? GROUP BY kind",
+                             (day0,))
+        calls = svc.db.scalar("SELECT COUNT(1) FROM llm_usage WHERE ts >= ?", (day0,), 0)
+        lines = ["👁️ *מה הסוכן קרא היום*",
+                 f"💬 {sum(a['messages'] for a in act)} הודעות מ-{len(act)} צ'אטים מורשים"]
+        lines += [f"• {a['name']}: {a['messages']}" for a in act[:8]]
+        kinds = {"transcript": "הקלטות תומללו", "document": "מסמכים עובדו", "ocr": "תמונות (OCR)"}
+        for r in media:
+            lines.append(f"📎 {r['n']} {kinds.get(r['kind'], r['kind'])}")
+        lines.append(f"🧠 בקשות ל-AI חיצוני היום: {calls}" if calls else "🧠 שום מידע לא נשלח ל-AI חיצוני היום")
+        hidden = svc.db.scalar("SELECT COUNT(1) FROM chat_policy WHERE policy IN ('hidden','never_store')", (), 0)
+        lines.append(f"🙈 צ'אטים מוסתרים/לא נשמרים: {hidden} (+{svc.perms.count_new_chats()} חדשים שלא אושרו) - לא נקראו")
+        return Reply("\n".join(lines), view=spec)
+
+    # =====================================================================================
+    # files
+    def _send_file(self, query: str, st: ConvState, res: Result) -> None:
+        svc = self.svc
+        q = re.sub(r"^(?:את\s+)?(?:ה)?(?:קובץ|מסמך|קבצים|מסמכים)\s*", "", query).strip()
+        person = None
+        m = re.search(r"\s(?:של|מ|from)\s*-?\s*(\S.+)$", q)
+        if m:
+            cands = svc.store.find_chat(m.group(1))
+            if len(cands) == 1:
+                person = cands[0]["jid"]
+                q = q[:m.start()].strip()
+        docs = svc.store.documents(chat_jid=person, limit=40)
+        words = [w for w in re.findall(r"[֐-׿\w]{2,}", q) if w not in ("את", "של")]
+
+        def score(msg) -> int:
+            info = svc.media.text_of(msg.id, msg.chat_jid) or {}
+            hay = f"{msg.filename} {msg.content} {info.get('text') or ''}".lower()
+            return sum(1 for w in words if w.lower() in hay or (w.startswith("ה") and w[1:].lower() in hay))
+
+        ranked = sorted(((score(d), d) for d in docs), key=lambda x: (-x[0], -x[1].ts))
+        ranked = [(s, d) for s, d in ranked if s > 0 or not words]
+        if not ranked:
+            return res.replies.append(Reply(f"📎 לא מצאתי קובץ שמתאים ל\"{query}\". כתוב *מסמכים* לרשימה."))
+        if len(ranked) == 1 or ranked[0][0] > ranked[1][0]:
+            d = ranked[0][1]
+            return self._forward_media(d.chat_jid, d.id, res)
+        lines = ["📎 *איזה קובץ?*"]
+        items = []
+        for i, (_, d) in enumerate(ranked[:PAGE], 1):
+            lines.append(f"{i}. {d.filename or d.media_type} · {d.who} · {fmt_when(d.ts, svc.tz)}")
+            items.append(MenuItem(short(d.filename or d.media_type, 24), "send_media", {"chat_jid": d.chat_jid, "message_id": d.id}))
+        res.replies.append(Reply("\n".join(lines), items))
+
+    def _forward_media(self, chat_jid: str, message_id: str, res: Result) -> None:
+        svc = self.svc
+        m = svc.store.message(message_id, chat_jid)
+        if not m or not m.media_type:
+            return res.replies.append(Reply("הקובץ לא זמין (ייתכן שהצ'אט הוסתר)."))
+        res.replies.append(Reply(f"📎 {m.filename or m.media_type} · מ{m.who} · {m.chat_name} · {fmt_when(m.ts, svc.tz)}",
+                                 media={"chat_jid": chat_jid, "message_id": message_id}, kind="file"))
+
+    def _owner_file(self, inb: Inbound, st: ConvState, res: Result) -> None:
+        """A file the owner sent into the assistant chat: extract text locally
+        so the owner can ask about it. Nothing is executed."""
+        from .media import doc_kind, run_extractor
+
+        svc = self.svc
+        path = svc.channel.download(inb)
+        if not path:
+            return res.replies.append(Reply("📎 קיבלתי קובץ אבל לא הצלחתי להוריד אותו."))
+        kind = doc_kind(inb.filename, inb.mime_type) if inb.media_type == "document" else ("ocr" if svc.media.ocr_available() else "")
+        if not kind:
+            return res.replies.append(Reply("📎 קיבלתי את הקובץ. סוג הקובץ לא נתמך לחילוץ טקסט."))
+        out = run_extractor(path, kind)
+        if not out.get("ok"):
+            return res.replies.append(Reply(f"📎 לא הצלחתי לקרוא את הקובץ ({out.get('error', '')[:80]})."))
+        text = out.get("text", "")
+        svc.db.kv_set("owner_doc", {"ts": now_ts(), "name": inb.filename, "text": text[:20000]})
+        res.replies.append(Reply(f"📎 קראתי את *{inb.filename or 'הקובץ'}* ({len(text)} תווים).\n"
+                                 f"תחילתו: \"{short(text, 160)}\"\nאפשר לשאול עליו שאלות."))
+
+    def _transcribe(self, inb: Inbound, res: Result) -> str:
+        svc = self.svc
+        if not svc.transcriber.available():
+            res.replies.append(Reply("🎙️ קיבלתי הקלטה, אבל תמלול מקומי לא מותקן במערכת (faster-whisper). "
+                                     "בינתיים אפשר לכתוב לי."))
+            return ""
+        path = svc.channel.download(inb)
+        if not path:
+            res.replies.append(Reply("🎙️ לא הצלחתי להוריד את ההקלטה."))
+            return ""
+        try:
+            text, _lang = svc.transcriber.transcribe(path)
+        except Exception as e:
+            log.warning("transcription failed: %s", e)
+            res.replies.append(Reply("🎙️ התמלול נכשל. נסה שוב או כתוב."))
+            return ""
+        if not text:
+            res.replies.append(Reply("🎙️ לא שמעתי דיבור בהקלטה."))
+            return ""
+        res.replies.append(Reply(f"🎙️ שמעתי: \"{short(text, 300)}\""))
+        return text
+
+    # =====================================================================================
+    def _continue(self, st: ConvState, res: Result) -> None:
+        chunk = st.continuation.pop(0)
+        if st.continuation:
+            chunk += "\n\n✂️ להמשך כתוב *תמשיך*"
+        res.replies.append(Reply(chunk))
+
+    def _kill(self, st: ConvState, res: Result) -> None:
+        svc = self.svc
+        for d in [svc.approvals.pending()]:
+            if d:
+                svc.approvals.cancel(d.id)
+        svc.audit.log("owner", "kill_switch", "", {"via": "whatsapp"})
+        res.replies.append(Reply("🛑 *מצב חירום הופעל.*\nביטלתי טיוטות ממתינות, עצרתי שליחות ותזמונים, והגשר מתנתק מוואטסאפ.\n"
+                                 "החזרה לפעולה רק מהמחשב: `chief resume`.\n"
+                                 "לניתוק מלא של המכשיר המקושר: `chief panic --logout`."))
+        res.after.append(lambda: svc.engage_kill("owner via WhatsApp"))
+
+
+def _key(spec: dict) -> str:
+    import json
+
+    return json.dumps(spec, ensure_ascii=False, sort_keys=True)
+
+
+def _unkey(k: str) -> dict:
+    import json
+
+    try:
+        return json.loads(k)
+    except ValueError:
+        return {"view": "dashboard"}

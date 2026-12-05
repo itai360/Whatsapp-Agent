@@ -1,0 +1,222 @@
+"""Rule-based intent parsing for Hebrew / English owner commands.
+
+Deterministic on purpose: everything that changes state (approvals, sends,
+permissions, kill switch, task status) is recognised here, never by the AI
+model. Free text that matches nothing goes to the "ask" intent, which the
+agent answers (with the model if the owner enabled it, otherwise offline
+search).
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+
+ORDINALS = {
+    "הראשון": 1, "הראשונה": 1, "ראשון": 1, "ראשונה": 1, "first": 1,
+    "השני": 2, "השנייה": 2, "השניה": 2, "second": 2,
+    "השלישי": 3, "השלישית": 3, "third": 3,
+    "הרביעי": 4, "הרביעית": 4, "fourth": 4,
+    "החמישי": 5, "החמישית": 5, "fifth": 5,
+    "האחרון": -1, "האחרונה": -1, "last": -1,
+}
+
+
+@dataclass
+class Intent:
+    name: str
+    args: dict = field(default_factory=dict)
+    text: str = ""
+
+
+def normalize(text: str, agent_prefix: str = "") -> str:
+    t = (text or "").strip()
+    if agent_prefix and t.startswith(agent_prefix):
+        t = t[len(agent_prefix):].strip()
+    t = t.replace("\u200f", "").replace("\u200e", "")
+    t = re.sub(r"\s+", " ", t)
+    return t
+
+
+def _strip_punct(t: str) -> str:
+    return t.strip().rstrip("?!.,׃:").strip()
+
+
+def _ordinal(t: str) -> int | None:
+    m = re.search(r"(?:#|מספר\s*|number\s*)(\d{1,2})\b", t)
+    if m:
+        return int(m.group(1))
+    for w, n in ORDINALS.items():
+        if re.search(rf"(?<![\u0590-\u05FF\w]){w}(?![\u0590-\u05FF\w])", t):
+            return n
+    m = re.search(r"(?<![\d:/.])(\d{1,2})(?![\d:/.])\s*$", t)
+    if m:
+        return int(m.group(1))
+    return None
+
+
+def _days_arg(t: str) -> int | None:
+    if re.search(r"יומיים", t):
+        return 2
+    if re.search(r"שבועיים", t):
+        return 14
+    if re.search(r"שבוע|week", t):
+        return 7
+    m = re.search(r"(\d+)\s*(?:ימים|יום|days?)", t)
+    if m:
+        return int(m.group(1))
+    if re.search(r"(?:מ|than\s)יום|day", t):
+        return 1
+    return None
+
+
+RULES: list[tuple[str, re.Pattern]] = []
+
+
+def rule(name: str, pattern: str):
+    RULES.append((name, re.compile(pattern, re.I)))
+
+
+# --- exact control words first ----------------------------------------------------
+rule("menu", r"^(?:דשבורד|דאשבורד|תפריט|תפריט ראשי|/ai|ai|מרכז שליטה|בית|home|menu|dashboard|/start|start|היי|הי|שלום|hi|hello)$")
+rule("help", r"^(?:עזרה|help|/help|\?|מה אתה יודע לעשות|פקודות|commands)$")
+rule("kill", r"^(?:עצור הכל|עצור הכול|מצב חירום|חירום|stop all|kill|panic|/panic)$")
+rule("cancel", r"^(?:בטל|ביטול|cancel|לא לשלוח|אל תשלח|תבטל)$")
+rule("more", r"^(?:עוד|הצג עוד|תראה עוד|more|next|הבא|הבאים)$")
+rule("back", r"^(?:חזור|חזרה|back|0)$")
+rule("details", r"^(?:תפרט|פרט|פרטים|details|הרחב|תרחיב|למה)$")
+rule("continue", r"^(?:תמשיך|המשך|continue|go on)$")
+rule("yes", r"^(?:כן|yes|y|אוקי|אוקיי|בטח|נכון|יאללה|סבבה|כן בבקשה)$")
+rule("no", r"^(?:לא|no|n|לא תודה)$")
+rule("select", r"^(\d{1,2})$")
+rule("approve", r"^(?:אשר|אישור|מאשר|מאשרת|approve|ok)(?:\s+(?:שליחה|send))?\s*[:\-]?\s*(\d{4,8})$")
+rule("status", r"^(?:סטטוס|מצב|status|חיבור|מצב חיבור|בדיקה)$")
+rule("permissions", r"^(?:הרשאות|permissions|ניהול הרשאות|צ'?אטים חדשים|ממתינים להרשאה|chats)$")
+rule("settings", r"^(?:הגדרות|settings|העדפות)$")
+rule("elevate", r"^(?:התחבר|אימות|הזדהות|login|unlock|pin)$")
+rule("pin", r"^(?:קוד|pin|סיסמה)\s*[:\-]?\s*(\d{4,12})$")
+rule("usage", r"^(?:עלויות|עלות|שימוש|usage|cost|costs)$")
+rule("what_read", r"(?:מה (?:ה)?סוכן קרא|מה קראת|what did you read)")
+rule("audit", r"^(?:יומן|לוג|audit|יומן ביקורת)$")
+
+# --- settings ------------------------------------------------------------------------
+rule("digest_time", r"^(?:שעת|זמן)\s+(?:ה)?סיכום(?:\s+(?:ה)?יומי)?\s*(?:ל|ב|:)?\s*-?\s*(\d{1,2}(?::\d{2})?)$|(?:סיכום|דוח|דו\"ח)\s*(?:ה)?(?:יומי|בוקר)?\s*(?:ב|ל|בשעה)\s*-?\s*(\d{1,2}(?::\d{2})?)|(?:שנה|קבע|תזיז|העבר)\s+(?:את\s+)?(?:שעת\s+)?(?:ה)?סיכום\s+(?:ה)?(?:יומי\s+)?(?:ל|ב)\s*-?\s*(?:שעה\s+)?(\d{1,2}(?::\d{2})?)")
+rule("weekly_toggle", r"^(?:בטל|כבה|הפסק|הפעל|הדלק)\s+(?:את\s+)?(?:ה)?סיכום\s+(?:ה)?שבועי$")
+rule("digest_toggle", r"^(?:בטל|כבה|הפסק|הפעל|הדלק)\s+(?:את\s+)?(?:ה)?סיכום(?:\s+(?:ה)?(?:יומי|בוקר))?$")
+rule("digest_days", r"סיכום\s+(?:רק\s+)?(?:ב)?(?:ימי חול|ימי עבודה|כל יום|כל השבוע|בלי שישי(?: ו?שבת)?)")
+rule("quiet_hours", r"(?:שעות שקט|אל תפריע|quiet hours)\s*(?:מ|בין|from)?\s*-?\s*(\d{1,2}(?::\d{2})?)\s*(?:עד|-|ל|and|to)\s*-?\s*(\d{1,2}(?::\d{2})?)")
+rule("short_mode", r"^(?:(כבה|בטל|הפסק)\s+)?(?:מצב קצר|תשובות קצרות|short mode|קצר יותר)(?:\s+(on|off|פעיל|כבוי))?$")
+rule("notifications_toggle", r"^(?:(כבה|בטל|השתק|הפעל|הדלק)\s+(?:את\s+)?(?:ה)?התראות|notifications\s+(on|off))$")
+rule("retention", r"(?:שמור|שמירת)\s+(?:הודעות\s+)?(?:ל|למשך\s+)?(30|60|90|הכל|הכול|all)\s*(?:יום|ימים|days)?|מחק\s+הודעות\s+(?:ישנות\s+)?מ(?:עבר\s+ל)?-?\s*(30|60|90)\s*(?:יום|ימים)")
+rule("ai_consent", r"^(?:(הפעל|אשר|אפשר|כבה|בטל|השבת)\s+(?:את\s+)?(?:ה)?(?:ai|AI|בינה מלאכותית|claude|קלוד|ספק (?:ה)?ai|מודל))$")
+
+# --- permissions ---------------------------------------------------------------------
+rule("perm_read_send", r"^(?:אפשר|תן|הפעל)\s+(?:גם\s+)?(?:שליחה|לשלוח)\s+(?:ל|אל|בקבוצה|בצ'?אט)\s*-?\s*(.+)$")
+rule("perm_read", r"^(?:אפשר|תן|הוסף|פתח)\s+(?:גישה|קריאה|הרשאה|הרשאת קריאה)\s+(?:ל|אל|לצ'?אט|לקבוצה|לקבוצת)\s*-?\s*(.+)$")
+rule("perm_hide", r"^(?:הסתר|תסתיר|הסתירי|חסום|תחסום|hide)\s+(?:את\s+)?(?:הצ'?אט\s+|הקבוצה\s+|קבוצת\s+)?(?:עם\s+|של\s+)?(.+)$")
+rule("perm_never", r"^(?:אל תשמור|לא לשמור|מחק הכל של|מחק את כל המידע של|מחק את|never store)\s+(?:את\s+)?(?:הצ'?אט\s+|הקבוצה\s+)?(?:עם\s+|של\s+)?(.+)$")
+
+# --- memory ------------------------------------------------------------------------------
+rule("memory_show", r"^(?:מה אתה זוכר|מה אתה יודע עליי|זיכרון|memory|מה זכרת)")
+rule("memory_forget", r"^(?:שכח|תשכח|מחק זיכרון|forget)\s*(.*)$")
+rule("memory_remember", r"^(?:תזכור|זכור|תרשום לך|remember)\s+(?:ש|that\s+)?(.+)$")
+
+# --- tasks ----------------------------------------------------------------------------------
+rule("new_task", r"^(?:משימה חדשה|הוסף משימה|תוסיף משימה|צור משימה|new task|add task|todo)\s*[:\-]?\s*(.+)$")
+rule("remind", r"^(?:תזכיר לי|תזכירי לי|תזכיר|הזכר לי|remind me)(?:\s+(.*))?$")
+rule("snooze", r"^(?:דחה|תדחה|דחי|snooze|postpone)\s*(.*)$")
+rule("task_done", r"^(?:סמן כבוצע|סמן כבוצעה|סמני כבוצע|בוצע|בוצעה|טופל|טיפלתי|סיימתי|done|✅|סגור|סגרתי|הושלם|הושלמה)(?:\s+(.*))?$")
+rule("task_dismiss", r"^(?:לא רלוונטי|התעלם|dismiss|תתעלם|מחק משימה|אל תזכיר שוב|לא להזכיר)(?:\s+(.*))?$")
+rule("task_status", r"^(?:סמן|העבר|שנה)\s+(?:את\s+)?(.*?)\s*(?:כ|ל|ל-)\s*(בטיפול|מחכה ללקוח|מחכה לי|דורשת בירור|נדחתה|פתוחה)$")
+
+# --- drafting / sending -----------------------------------------------------------------------
+rule("edit", r"^(?:ערוך|עריכה|תערוך|edit|שנה ל|תקן ל)\s*[:\-]?\s*(.*)$")
+rule("send_to", r"^(?:שלח|תשלח|תשלחי|send)\s+(?:הודעה\s+)?(?:ל|אל|to\s+)(?!י\b|י\s)([^:]+?)\s*:\s*(.+)$")
+rule("draft_reply", r"^(?:נסח|תנסח|נסחי|תנסחי|כתוב|draft|reply)(?:\s+(?:תשובה|הודעה|reply))?(?:\s+(?:ל|אל|to\s+)\s*-?\s*(.+))?$")
+rule("send_file", r"^(?:שלח|תשלח|תשלחי|תעביר|העבר|send)\s+(?:לי\s+)(?:את\s+)?(.+)$")
+rule("show_chat", r"^(?:הצג|תראה|תראי|פתח|show)\s+(?:לי\s+)?(?:את\s+)?(?:ה)?(?:שיחה|צ'?אט|chat)(?:\s+(?:עם|של|with)\s+(.+))?$")
+
+# --- views ---------------------------------------------------------------------------------------
+rule("weekly", r"(?:סיכום שבועי|weekly|מה היה השבוע|סכם (?:לי )?את השבוע)")
+rule("digest_today", r"^(?:סיכום|סיכום יומי|סיכום היום|סיכום בוקר|דוח|תקציר|catch ?up|daily|מה פספסתי|מה חדש|מה חדש היום|מה קרה היום|תעדכן אותי|עדכון)$")
+rule("waiting", r"(?:מי מחכה|מחכים לי|מחכה לי|ממתינים לי|למי לא עניתי|לא עניתי|who'?s waiting|unanswered)")
+rule("quotes", r"(?:הצעות מחיר|הצעת מחיר פתוחות|quotes)")
+rule("commitments", r"(?:מה הבטחתי|הבטחות|התחייבויות|commitments|promised)")
+rule("client_wait", r"(?:מחכה ל(?:ה)?לקוח|מחכים ללקוחות|ממתין ללקוח|waiting on client)")
+rule("deadlines", r"(?:דדליי[ןנ]|דד ליי[ןנ]|deadlines?|תאריכי יעד|מועדים|מה צריך להגיש)")
+rule("tasks", r"^(?:משימות|המשימות|המשימות שלי|tasks|todo|מה יש לי לעשות|מה פתוח|רשימת משימות)(.*)$")
+rule("groups", r"(?:קבוצות|סיכום קבוצות|מה קורה בקבוצות|groups)$")
+rule("documents", r"^(?:מסמכים|קבצים|documents|files|מסמכים חדשים|קבצים חדשים)(?:\s+(?:מ|של|from)\s*-?\s*(.+))?$")
+rule("summarize_chat", r"^(?:סכם|תסכם|תסכמי|סיכום|summarize)\s+(?:לי\s+)?(?:את\s+)?(?:ה)?(?:שיחה|צ'?אט|קבוצה|קבוצת)?\s*(?:עם|של|ב|with)?\s*-?\s*(.+)$")
+rule("search", r"^(?:חפש|חיפוש|תחפש|תחפשי|search|find|תמצא)\s*[:\-]?\s*(.+)$")
+rule("activity", r"^(?:פעילות|activity|מי כתב לי|מי כתב היום)$")
+
+
+def parse(text: str, agent_prefix: str = "") -> Intent:
+    raw = normalize(text, agent_prefix)
+    t = _strip_punct(raw) if not raw.endswith("?") or len(raw) <= 2 else raw.rstrip("?").strip()
+    if raw == "?":
+        t = "?"
+    for name, rx in RULES:
+        m = rx.search(t)
+        if not m:
+            continue
+        groups = [g for g in m.groups()] if m.groups() else []
+        args: dict = {}
+        if name == "select":
+            args["n"] = int(groups[0])
+        elif name == "approve":
+            args["code"] = groups[0]
+        elif name == "pin":
+            args["pin"] = groups[0]
+        elif name == "digest_time":
+            args["time"] = next(g for g in groups if g)
+        elif name in ("digest_toggle", "weekly_toggle"):
+            args["on"] = bool(re.match(r"^(?:הפעל|הדלק)", t))
+        elif name == "digest_days":
+            if re.search(r"חול|עבודה|בלי שישי", t):
+                args["days"] = [0, 1, 2, 3, 4]
+            else:
+                args["days"] = [0, 1, 2, 3, 4, 5, 6]
+        elif name == "quiet_hours":
+            args["start"], args["end"] = groups[0], groups[1]
+        elif name == "short_mode":
+            args["on"] = not (groups[0] or (groups[1] or "").lower() in ("off", "כבוי"))
+        elif name == "notifications_toggle":
+            word = (groups[0] or groups[1] or "").lower()
+            args["on"] = word in ("הפעל", "הדלק", "on")
+        elif name == "retention":
+            v = groups[0] or groups[1]
+            args["days"] = 0 if v in ("הכל", "הכול", "all") else int(v)
+        elif name == "ai_consent":
+            args["on"] = groups[0] in ("הפעל", "אשר", "אפשר")
+        elif name in ("perm_read_send", "perm_read", "perm_hide", "perm_never"):
+            args["name"] = _strip_punct(groups[0])
+        elif name in ("memory_forget", "memory_remember", "new_task", "remind", "snooze", "edit", "documents",
+                      "summarize_chat", "search", "show_chat", "draft_reply", "send_file"):
+            args["arg"] = (groups[0] or "").strip() if groups else ""
+        elif name in ("task_done", "task_dismiss"):
+            arg = (groups[0] or "").strip() if groups else ""
+            args["arg"] = arg
+            args["n"] = _ordinal(arg) if arg else None
+        elif name == "task_status":
+            args["arg"] = groups[0].strip()
+            args["n"] = _ordinal(groups[0]) if groups[0] else None
+            args["status_he"] = groups[1]
+        elif name == "send_to":
+            args["name"], args["text"] = groups[0].strip(), groups[1].strip()
+        elif name == "waiting":
+            args["days"] = _days_arg(t) if re.search(r"יותר|מעל|more than|longer", t) else None
+        elif name == "tasks":
+            rest = (groups[0] or "").strip()
+            args["urgent"] = bool(re.search(r"דחו|urgent", rest))
+            args["week"] = bool(re.search(r"שבוע|week", rest))
+            args["today"] = bool(re.search(r"היום|today", rest))
+        return Intent(name, args, raw)
+    # bare ordinal reference ("את השני", "השלישי")
+    n = _ordinal(t) if len(t) <= 14 else None
+    if n is not None and not re.search(r"\d{3,}", t):
+        return Intent("select", {"n": n}, raw)
+    if re.match(r"^(?:\d+\s*)?(?:שעה|שעתיים|מחר|בעוד|tomorrow|in \d)", t):
+        return Intent("snooze", {"arg": t}, raw)
+    return Intent("ask", {"q": raw}, raw)

@@ -1,0 +1,162 @@
+"""Reminders and proactive notifications.
+
+Notifications are deduplicated (dedupe_key), deferred during quiet hours,
+capped per day, and respect mutes (by kind / chat / client / task). Reminders
+the owner set explicitly always fire on time, even during quiet hours.
+"""
+
+from __future__ import annotations
+
+from .db import Database
+from .extraction import short
+from .settings import Settings
+from .tasks import Tasks
+from .timeutil import fmt_age, fmt_when, in_window, local_now, now_ts, start_of_local_day, window_end_ts
+
+WAITING_NUDGE_MAX_AGE = 48 * 3600
+ARM_GRACE = 3600  # messages from the hour before the first start still count as new
+
+
+class Reminders:
+    def __init__(self, db: Database):
+        self.db = db
+
+    def add(self, text: str, due_at: int, task_id: int | None = None, chat_jid: str = "", source: str = "owner") -> int:
+        cur = self.db.execute(
+            "INSERT INTO reminders(task_id, chat_jid, text, due_at, status, source, created_at) VALUES (?,?,?,?, 'pending', ?, ?)",
+            (task_id, chat_jid, text[:500], due_at, source, now_ts()))
+        return cur.lastrowid
+
+    def due(self) -> list[dict]:
+        return [dict(r) for r in self.db.query(
+            "SELECT * FROM reminders WHERE status = 'pending' AND due_at <= ? ORDER BY due_at LIMIT 20", (now_ts(),))]
+
+    def claim(self, rid: int) -> bool:
+        return self.db.execute("UPDATE reminders SET status = 'sent', sent_at = ? WHERE id = ? AND status = 'pending'",
+                               (now_ts(), rid)).rowcount == 1
+
+    def upcoming(self, limit: int = 10) -> list[dict]:
+        return [dict(r) for r in self.db.query(
+            "SELECT * FROM reminders WHERE status = 'pending' ORDER BY due_at LIMIT ?", (limit,))]
+
+    def cancel(self, rid: int) -> bool:
+        return self.db.execute("UPDATE reminders SET status = 'cancelled' WHERE id = ? AND status = 'pending'",
+                               (rid,)).rowcount == 1
+
+
+class Notifier:
+    def __init__(self, db: Database, settings: Settings, tasks: Tasks, tz):
+        self.db = db
+        self.settings = settings
+        self.tasks = tasks
+        self.tz = tz
+
+    # -- creation -------------------------------------------------------------------------
+    def add(self, kind: str, text: str, dedupe_key: str, task_id: int | None = None, chat_jid: str = "",
+            urgent: bool = False, send_after: int = 0) -> int | None:
+        cur = self.db.execute(
+            "INSERT OR IGNORE INTO notifications(kind, dedupe_key, chat_jid, task_id, text, urgent, status, created_at, send_after) "
+            "VALUES (?,?,?,?,?,?, 'pending', ?, ?)",
+            (kind, dedupe_key, chat_jid, task_id, text, 1 if urgent else 0, now_ts(), send_after))
+        return cur.lastrowid if cur.rowcount else None
+
+    def armed_since(self) -> int:
+        """Proactive nudges only cover messages that arrived around or after the
+        assistant's first start - the first (history) sync must not flood the
+        owner with old items; those belong in the digest."""
+        since = self.db.kv_get("notify_since")
+        if since is None:
+            since = now_ts()
+            self.db.kv_set("notify_since", since)
+        return int(since)
+
+    def recently_notified(self, task_id: int, within: int = 12 * 3600) -> bool:
+        return bool(self.db.one("SELECT 1 FROM notifications WHERE task_id = ? AND status = 'sent' AND sent_at >= ?",
+                                (task_id, now_ts() - within)))
+
+    def from_tasks(self, new_urgent: list[int]) -> None:
+        """Generate notifications from the task state (idempotent)."""
+        armed = self.armed_since()
+        for tid in new_urgent:
+            t = self.tasks.get(tid)
+            if t and t.is_open and t.waiting_since >= armed - ARM_GRACE:
+                self.add("urgent", f"🔔 *דחוף מ{t.person_name or t.chat_name}*\n\"{short(t.quote, 160)}\"",
+                         f"urgent:{t.id}", task_id=t.id, chat_jid=t.chat_jid, urgent=True)
+        hours = int(self.settings.get("notify_waiting_hours") or 0)
+        if hours:
+            for t in self.tasks.list(kinds=("followup", "quote"), waiting_longer_than=hours * 3600, limit=20):
+                if t.waiting_since < armed - ARM_GRACE or now_ts() - t.waiting_since > WAITING_NUDGE_MAX_AGE:
+                    continue  # old items belong in the digest, not in a push
+                if t.priority in ("urgent", "high", "normal"):
+                    self.add("waiting", f"⏳ *{t.person_name or t.chat_name}* מחכה לתשובה כבר {fmt_age(now_ts() - t.waiting_since)}\n"
+                                        f"\"{short(t.quote, 140)}\"",
+                             f"waiting:{t.id}", task_id=t.id, chat_jid=t.chat_jid)
+        soon = now_ts() + 2 * 3600
+        for t in self.tasks.list(due_before=soon, limit=20):
+            if t.due_at and t.due_at >= now_ts() - 3600:
+                self.add("deadline", f"📅 *יעד מתקרב* ({fmt_when(t.due_at, self.tz)}): {t.title}", f"deadline:{t.id}:{t.due_at}",
+                         task_id=t.id, chat_jid=t.chat_jid, urgent=True)
+
+    # -- delivery decisions ---------------------------------------------------------------
+    def muted(self, n: dict) -> bool:
+        ts = now_ts()
+        checks = [("kind", n["kind"]), ("chat", n.get("chat_jid") or ""), ("task", str(n.get("task_id") or ""))]
+        t = self.tasks.get(n["task_id"]) if n.get("task_id") else None
+        if t and t.client:
+            checks.append(("client", t.client))
+        for scope, value in checks:
+            if value and self.db.one("SELECT 1 FROM mutes WHERE scope = ? AND value = ? AND (until_ts IS NULL OR until_ts > ?)",
+                                     (scope, value, ts)):
+                return True
+        return False
+
+    def ready(self) -> list[dict]:
+        """Pending notifications that may be sent now. Applies mutes,
+        closed-task suppression, quiet hours and the daily cap."""
+        if not self.settings.get("notifications_enabled"):
+            return []
+        now = local_now(self.tz)
+        rows = [dict(r) for r in self.db.query(
+            "SELECT * FROM notifications WHERE status = 'pending' AND send_after <= ? ORDER BY urgent DESC, id LIMIT 20",
+            (now_ts(),))]
+        out = []
+        quiet = in_window(now, self.settings.get("quiet_start"), self.settings.get("quiet_end"))
+        cap = int(self.settings.get("max_notifications_per_day") or 0)
+        sent_today = self.db.scalar("SELECT COUNT(1) FROM notifications WHERE status = 'sent' AND sent_at >= ?",
+                                    (start_of_local_day(self.tz),), 0)
+        picked_tasks: set[int] = set()
+        for n in rows:
+            t = self.tasks.get(n["task_id"]) if n.get("task_id") else None
+            if n.get("task_id") and (t is None or not t.is_open or (t.snoozed_until or 0) > now_ts()):
+                self._set(n["id"], "suppressed")
+                continue
+            if self.muted(n):
+                self._set(n["id"], "suppressed")
+                continue
+            if n.get("task_id") and (n["task_id"] in picked_tasks or (
+                    n["kind"] != "deadline" and self.recently_notified(n["task_id"]))):
+                self._set(n["id"], "suppressed")  # one nudge per item; an approaching deadline may still alert
+                continue
+            if quiet:
+                self.db.execute("UPDATE notifications SET send_after = ? WHERE id = ?",
+                                (window_end_ts(now, self.settings.get("quiet_end")), n["id"]))
+                continue
+            if cap and sent_today >= cap and not n["urgent"]:
+                continue  # stays pending; it will show up in the next digest anyway
+            out.append(n)
+            if n.get("task_id"):
+                picked_tasks.add(n["task_id"])
+            sent_today += 1
+        return out
+
+    def _set(self, nid: int, status: str, message_id: str = "") -> None:
+        self.db.execute("UPDATE notifications SET status = ?, sent_at = CASE WHEN ? = 'sent' THEN ? ELSE sent_at END, "
+                        "message_id = ? WHERE id = ?", (status, status, now_ts(), message_id, nid))
+
+    def claim(self, nid: int) -> bool:
+        return self.db.execute("UPDATE notifications SET status = 'sent', sent_at = ? WHERE id = ? AND status = 'pending'",
+                               (now_ts(), nid)).rowcount == 1
+
+    def mute(self, scope: str, value: str, until_ts: int | None = None) -> None:
+        self.db.execute("INSERT INTO mutes(scope, value, until_ts, created_at) VALUES (?,?,?,?) "
+                        "ON CONFLICT(scope, value) DO UPDATE SET until_ts = excluded.until_ts", (scope, value, until_ts, now_ts()))
