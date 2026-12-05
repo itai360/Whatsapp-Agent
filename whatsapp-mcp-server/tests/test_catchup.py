@@ -29,6 +29,8 @@ def test_contacts_without_messages_appear_hidden_and_can_be_bulk_approved(h):
     picks = [i + 1 for i, it in enumerate(menu.items) if it.args.get("jid") in (NEW1, NEW2)]
     assert len(picks) == 2
     out = h.say(" ".join(map(str, picks)))
+    assert "קריאה בלבד" in out and "קריאה ושליחה" in out
+    out = h.say("1")  # read only
     assert "PIN" in out
     assert h.svc.perms.get(NEW1) == "hidden"
     out = h.say("4821")
@@ -41,7 +43,7 @@ def test_bulk_approval_never_narrows_read_send(h):
     h.say("הרשאות")
     menu = h.svc.conv.latest_menu()
     picks = [i + 1 for i, it in enumerate(menu.items) if it.args.get("jid") in (NOA, YOSSI)]
-    h.say(" ".join(map(str, picks)))
+    h.say(" ".join(map(str, picks)) + " קריאה")
     h.say("4821")
     assert h.svc.perms.get(NOA) == "read_send"
     assert h.svc.perms.get(YOSSI) == "read_only"
@@ -68,3 +70,32 @@ def test_hidden_chat_stays_hidden_after_catchup(h):
     assert h.svc.perms.get(FAMILY) == "hidden"
     assert "SECRET-4471" not in h.all_text()
     assert h.svc.perms.get(MEIRAV) == "read_only"
+
+
+def test_bulk_approval_for_read_and_send(h):
+    _add_meta_chats(h)
+    h.svc.settings.set_pin("4821")
+    h.say("יישור קו")
+    h.say("1")
+    menu = h.svc.conv.latest_menu()
+    picks = [i + 1 for i, it in enumerate(menu.items) if it.args.get("jid") in (NEW1, NEW2)]
+    out = h.say(" ".join(map(str, picks)))
+    out = h.say("2")  # read and send
+    assert "PIN" in out and "קוד" in out
+    out = h.say("4821")
+    assert h.svc.perms.get(NEW1) == "read_send" and h.svc.perms.get(NEW2) == "read_send", out
+    # still nothing is sent without an approval code
+    assert not [r for r in h.outbox() if r["kind"] == "approved"]
+
+
+def test_bulk_shortcut_with_policy_word(h):
+    _add_meta_chats(h)
+    h.svc.settings.set_pin("4821")
+    h.say("יישור קו")
+    h.say("1")
+    menu = h.svc.conv.latest_menu()
+    picks = [i + 1 for i, it in enumerate(menu.items) if it.args.get("jid") in (NEW1, NEW2)]
+    out = h.say(" ".join(map(str, picks)) + " שליחה")
+    assert "PIN" in out
+    h.say("4821")
+    assert h.svc.perms.get(NEW2) == "read_send"

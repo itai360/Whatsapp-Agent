@@ -88,7 +88,7 @@ rule("details", r"^(?:תפרט|פרט|פרטים|details|הרחב|תרחיב|ל�
 rule("continue", r"^(?:תמשיך|המשך|continue|go on)$")
 rule("yes", r"^(?:כן|yes|y|אוקי|אוקיי|בטח|נכון|יאללה|סבבה|כן בבקשה)$")
 rule("no", r"^(?:לא|no|n|לא תודה)$")
-rule("multi_select", r"^(\d{1,2}(?:\s*[,،\s]\s*\d{1,2})+)$")
+rule("multi_select", r"^(\d{1,2}(?:\s*[,،\s]\s*\d{1,2})+|\d{1,2}(?=\s+(?:קריאה|ושליחה|שליחה)))\s*(קריאה ושליחה|ושליחה|שליחה|קריאה בלבד|קריאה)?$")
 rule("select", r"^(\d{1,2})$")
 rule("approve", r"^(?:אשר|אישור|מאשר|מאשרת|approve|ok)(?:\s+(?:שליחה|send))?\s*[:\-]?\s*(\d{4,8})$")
 rule("status", r"^(?:סטטוס|מצב|status|חיבור|מצב חיבור|בדיקה)$")
@@ -173,6 +173,8 @@ def parse(text: str, agent_prefix: str = "") -> Intent:
             args["n"] = int(groups[0])
         elif name == "multi_select":
             args["ns"] = list(dict.fromkeys(int(x) for x in re.findall(r"\d{1,2}", groups[0])))
+            if len(groups) > 1 and groups[1]:
+                args["policy"] = "read_send" if "שליחה" in groups[1] else "read_only"
         elif name == "approve":
             args["code"] = groups[0]
         elif name == "pin":

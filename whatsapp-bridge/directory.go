@@ -16,6 +16,7 @@ import (
 	"errors"
 	"net/http"
 	"os"
+	"strings"
 	"time"
 
 	"go.mau.fi/whatsmeow/types"
@@ -46,9 +47,22 @@ func contactDisplayName(c types.ContactInfo) string {
 	return ""
 }
 
+// fillNumberName names an existing chat (and its LID twin) that still shows a
+// raw number.
+func (b *Bridge) fillNumberName(ctx context.Context, pn types.JID, name string) int {
+	n := b.store.FillChatName(pn.String(), name)
+	if b.client != nil && b.client.Store != nil && b.client.Store.LIDs != nil {
+		if lid, err := b.client.Store.LIDs.GetLIDForPN(ctx, pn); err == nil && !lid.IsEmpty() {
+			n += b.store.FillChatName(lid.ToNonAD().String(), name)
+		}
+	}
+	return n
+}
+
 type directoryResult struct {
 	Groups   int `json:"groups"`
 	Contacts int `json:"contacts"`
+	Named    int `json:"named"` // chats that showed a number and now show the person's own WhatsApp name
 }
 
 // syncDirectory imports joined groups and address-book contacts as chat metadata.
@@ -86,12 +100,18 @@ func (b *Bridge) syncDirectory(ctx context.Context) (directoryResult, error) {
 		}
 		name := contactDisplayName(c)
 		if name == "" {
+			// Not saved in the address book: use the name they set in WhatsApp,
+			// but only for chats that already exist (not every group member).
+			if pn := strings.TrimSpace(c.PushName); pn != "" {
+				r.Named += b.fillNumberName(ctx, jid.ToNonAD(), pn)
+			}
 			continue
 		}
 		if _, err := b.store.StoreChatMeta(jid.ToNonAD().String(), name, false); err == nil {
 			r.Contacts++
 		}
 	}
+	r.Named += b.store.FillNamesFromMessages()
 	b.store.SetKV("directory_synced_at", time.Now().Format(time.RFC3339))
 	_ = b.store.AddEvent("directory_sync", "", "", time.Now(), r)
 	b.log.Infof("Directory sync: %d groups, %d contacts (metadata only)", r.Groups, r.Contacts)

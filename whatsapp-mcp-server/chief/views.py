@@ -293,7 +293,7 @@ def permissions_view(svc: "AgentService", only_new: bool = False, offset: int = 
         lines.append(f"{i}. {kind} *{r.name}* - {state}")
         items.append(MenuItem(short(r.name, 24), "perm_chat", {"jid": r.jid}))
     lines += [SEP, "השב מספר לשינוי הרשאה",
-              "✅ לאישור *קריאה* לכמה יחד: כתוב את המספרים, למשל *1 3 5*",
+              "✅ לאישור כמה יחד: כתבי את המספרים, למשל *1 3 5* (ואז תבחרי קריאה או קריאה ושליחה)",
               ("*עוד* לעמוד הבא · " if has_more else "") + "*חזור*",
               "_ברירת המחדל לצ'אט חדש: מוסתר. הרחבת גישה דורשת קוד PIN._"]
     return "\n".join(lines), items

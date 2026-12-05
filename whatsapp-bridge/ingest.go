@@ -239,6 +239,21 @@ func looksLikeNumber(s string) bool {
 	return s != "" && digitsOnly(s) == s
 }
 
+// historyPushName returns the name the other person set for themselves in
+// WhatsApp, as carried by their own messages in a history conversation.
+func historyPushName(conv *waHistorySync.Conversation) string {
+	for _, hm := range conv.GetMessages() {
+		m := hm.GetMessage()
+		if m == nil || m.GetKey().GetFromMe() {
+			continue
+		}
+		if pn := strings.TrimSpace(m.GetPushName()); pn != "" {
+			return pn
+		}
+	}
+	return ""
+}
+
 // chatName - upstream GetChatName without reflection, never sticking to a raw
 // number when a real name becomes available.
 func (b *Bridge) chatName(ctx context.Context, jid types.JID, chatJID, pushName string, fromMe bool, conv *waHistorySync.Conversation) string {
@@ -266,7 +281,15 @@ func (b *Bridge) chatName(ctx context.Context, jid types.JID, chatJID, pushName 
 		return name
 	}
 	if b.client != nil && b.client.Store != nil && b.client.Store.Contacts != nil {
-		if c, err := b.client.Store.Contacts.GetContact(ctx, jid); err == nil {
+		lookup := jid
+		if jid.Server == types.HiddenUserServer && b.client.Store.LIDs != nil {
+			// WhatsApp increasingly addresses people by a hidden id (LID); the
+			// address book and push names are kept under the phone number.
+			if pn, err := b.client.Store.LIDs.GetPNForLID(ctx, jid); err == nil && !pn.IsEmpty() {
+				lookup = pn
+			}
+		}
+		if c, err := b.client.Store.Contacts.GetContact(ctx, lookup); err == nil {
 			switch {
 			case c.FullName != "":
 				name = c.FullName
@@ -438,10 +461,10 @@ func (b *Bridge) handleHistorySync(ctx context.Context, hs *events.HistorySync) 
 			continue
 		}
 		// Refresh the chat name from the richer history metadata.
-		if jid.Server == types.GroupServer || jid.Server == types.DefaultUserServer {
+		if jid.Server == types.GroupServer || jid.Server == types.DefaultUserServer || jid.Server == types.HiddenUserServer {
 			norm := jid.ToNonAD()
 			if !b.isAssistantChat(norm, norm) {
-				if name := b.chatName(ctx, norm, norm.String(), "", false, conv); name != "" {
+				if name := b.chatName(ctx, norm, norm.String(), historyPushName(conv), false, conv); name != "" {
 					var latest time.Time
 					if msgs := conv.GetMessages(); len(msgs) > 0 {
 						latest = time.Unix(int64(msgs[0].GetMessage().GetMessageTimestamp()), 0)

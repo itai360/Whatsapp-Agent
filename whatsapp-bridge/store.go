@@ -269,6 +269,38 @@ func (store *MessageStore) StoreChat(jid, name string, lastMessageTime time.Time
 	return err
 }
 
+// numberNameSQL is true when a chat's stored name is empty or just its number.
+const numberNameSQL = `(chats.name IS NULL OR chats.name = '' OR chats.name = chats.jid
+	OR chats.name = substr(chats.jid, 1, instr(chats.jid, '@') - 1)
+	OR chats.name = '+' || substr(chats.jid, 1, instr(chats.jid, '@') - 1))`
+
+// FillChatName sets the name of an existing one-to-one chat only if it still
+// shows a number. Returns 1 when a name was filled.
+func (store *MessageStore) FillChatName(jid, name string) int {
+	res, err := store.db.Exec(`UPDATE chats SET name = ? WHERE jid = ? AND is_group = 0 AND `+numberNameSQL, name, jid)
+	if err != nil {
+		return 0
+	}
+	n, _ := res.RowsAffected()
+	return int(n)
+}
+
+// FillNamesFromMessages names one-to-one chats that show a number after the
+// name the other person set in WhatsApp, as carried by their latest message.
+func (store *MessageStore) FillNamesFromMessages() int {
+	res, err := store.db.Exec(`UPDATE chats SET name = (
+			SELECT m.sender_name FROM messages m WHERE m.chat_jid = chats.jid AND m.is_from_me = 0
+			AND m.sender_name IS NOT NULL AND m.sender_name != '' ORDER BY m.ts DESC LIMIT 1)
+		WHERE chats.is_group = 0 AND ` + numberNameSQL + ` AND EXISTS (
+			SELECT 1 FROM messages m WHERE m.chat_jid = chats.jid AND m.is_from_me = 0
+			AND m.sender_name IS NOT NULL AND m.sender_name != '')`)
+	if err != nil {
+		return 0
+	}
+	n, _ := res.RowsAffected()
+	return int(n)
+}
+
 // StoreMessage upserts a message. Callers MUST have checked the chat policy.
 func (store *MessageStore) StoreMessage(m *StoredMessage) error {
 	if m.Content == "" && m.MediaType == "" {

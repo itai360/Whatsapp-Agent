@@ -175,7 +175,7 @@ class Router:
         if n == "select":
             return self._select(a["n"], a.get("menu_id"), st, inb, res)
         if n == "multi_select":
-            return self._multi_select(a["ns"], st, res)
+            return self._multi_select(a["ns"], st, res, a.get("policy"))
         if n == "catchup":
             return self.show(st, {"view": "catchup", "sync": True}, res)
         if n == "back":
@@ -605,7 +605,7 @@ class Router:
                else f"🗑 \"{short(e['title'], 50)}\" הוסר מהרשימה.")
         res.replies.append(Reply(msg))
 
-    def _multi_select(self, ns: list[int], st: ConvState, res: Result) -> None:
+    def _multi_select(self, ns: list[int], st: ConvState, res: Result, policy: str | None = None) -> None:
         svc = self.svc
         menu = svc.conv.latest_menu()
         if menu is None or menu.expired:
@@ -618,10 +618,24 @@ class Router:
             return res.replies.append(Reply("בחירה של כמה מספרים יחד עובדת ברשימת ההרשאות. כאן בחר מספר אחד."))
         jids = [i.args["jid"] for i in items]
         names = [i.label for i in items]
-        then = {"op": "perm_bulk", "jids": jids, "policy": "read_only"}
-        if not any(svc.perms.is_widening(j, "read_only") for j in jids):
+        if policy is None:
+            opts = [("👁 קריאה בלבד", "read_only"), ("✉️ קריאה ושליחה (שליחה תמיד רק אחרי אישור קוד)", "read_send")]
+            text = (f"מה לאשר ל-{len(jids)} הצ'אטים שבחרת?\n" + "\n".join(f"• {x}" for x in names) + "\n\n" +
+                    "\n".join(f"{i}. {label}" for i, (label, _) in enumerate(opts, 1)))
+            return res.replies.append(Reply(text, [MenuItem(label, "perm_bulk_choose",
+                                                            {"jids": jids, "names": names, "policy": p})
+                                                   for label, p in opts], kind="perm_bulk"))
+        return self._perm_bulk(jids, names, policy, st, res)
+
+    def _perm_bulk(self, jids: list[str], names: list[str], policy: str, st: ConvState, res: Result) -> None:
+        svc = self.svc
+        then = {"op": "perm_bulk", "jids": jids, "policy": policy}
+        if not any(svc.perms.is_widening(j, policy) for j in jids):
             return self._do_elevated(then, st, res)
-        return self._require_pin(st, res, then, "🔐 אישור *קריאה בלבד* ל:\n" + "\n".join(f"• {x}" for x in names))
+        extra = ("\nקריאה ושליחה מאפשרת לי *להכין* הודעות אליהם. שום הודעה לא נשלחת בלי שתאשרי אותה עם קוד."
+                 if policy == "read_send" else "")
+        return self._require_pin(st, res, then, f"🔐 אישור *{LABELS_HE[policy]}* ל:\n" +
+                                 "\n".join(f"• {x}" for x in names) + extra)
 
     def run_item(self, item: MenuItem, st: ConvState, res: Result) -> None:
         svc = self.svc
@@ -665,6 +679,8 @@ class Router:
             return self.show(st, {"view": "event", "event_id": a["event_id"]}, res)
         if act in ("event_google", "event_ics", "event_added", "event_dismiss"):
             return self._event_action(act, a["event_id"], res)
+        if act == "perm_bulk_choose":
+            return self._perm_bulk(a["jids"], a.get("names") or a["jids"], a["policy"], st, res)
         if act == "relink":
             allowed = svc.db.scalar("SELECT COUNT(1) FROM chat_policy WHERE policy IN ('read_only','read_send')", (), 0)
             if not allowed:
@@ -944,8 +960,8 @@ class Router:
             done = []
             for jid in then["jids"]:
                 name = next((r.name for r in svc.perms.list_chats(query=jid, limit=3) if r.jid == jid), jid)
-                if svc.perms.get(jid) not in ("read_only", "read_send"):  # never narrow read_send
-                    svc.perms.set(jid, then["policy"])
+                if then["policy"] == "read_send" or svc.perms.get(jid) not in ("read_only", "read_send"):
+                    svc.perms.set(jid, then["policy"])  # read_only never narrows an existing read_send
                 done.append(name)
             return res.replies.append(Reply(
                 f"✅ אושרו ל*{LABELS_HE[then['policy']]}* ({len(done)}):\n" + "\n".join(f"• {x}" for x in done) +

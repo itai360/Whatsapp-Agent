@@ -513,3 +513,38 @@ func TestInlineAttachmentOnlyCalendarToOwner(t *testing.T) {
 		t.Fatalf("attachment to third party not refused: %d %s", rr.Code, rr.Body.String())
 	}
 }
+
+func TestUnsavedContactsGetTheirWhatsAppName(t *testing.T) {
+	b := newTestBridge(t)
+	s := b.store
+	if err := s.StoreChat("972500000077@s.whatsapp.net", "+972500000077", time.Now(), false); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.StoreChat("972500000078@s.whatsapp.net", "רונית - שמורה", time.Now(), false); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.StoreChat("972500000079@s.whatsapp.net", "972500000079", time.Now(), false); err != nil {
+		t.Fatal(err)
+	}
+	// a push name fills a number, never a saved name
+	if n := s.FillChatName("972500000077@s.whatsapp.net", "מיכל ~"); n != 1 {
+		t.Fatalf("number not replaced: %d", n)
+	}
+	if n := s.FillChatName("972500000078@s.whatsapp.net", "אחר"); n != 0 {
+		t.Fatal("saved name overwritten")
+	}
+	if s.ChatName("972500000077@s.whatsapp.net") != "מיכל ~" {
+		t.Fatal("name not stored")
+	}
+	// from their latest message
+	if err := s.StoreMessage(&StoredMessage{ID: "u1", ChatJID: "972500000079@s.whatsapp.net", Sender: "972500000079",
+		Content: "היי", Timestamp: time.Now(), SenderName: "יוסי נגרות"}); err != nil {
+		t.Fatal(err)
+	}
+	if n := s.FillNamesFromMessages(); n != 1 {
+		t.Fatalf("names from messages: %d", n)
+	}
+	if s.ChatName("972500000079@s.whatsapp.net") != "יוסי נגרות" {
+		t.Fatalf("got %q", s.ChatName("972500000079@s.whatsapp.net"))
+	}
+}
