@@ -125,15 +125,15 @@ With Docker (the MCP container has no network and no secrets):
 
 ```json
 { "mcpServers": { "whatsapp-chief": { "command": "docker",
-  "args": ["compose", "-f", "/ABSOLUTE/PATH/docker-compose.yml", "run", "--rm", "-i", "--no-deps", "-T", "mcp"] } } }
+  "args": ["compose", "-f", "/ABSOLUTE/PATH/docker-compose.yml", "run", "--rm", "-i", "-T", "--no-deps", "mcp"] } } }
 ```
 
-Without Docker:
+Without Docker (point `STORE_DIR` at the same store directory the bridge and `chief serve` use):
 
 ```json
 { "mcpServers": { "whatsapp-chief": { "command": "uv",
   "args": ["--directory", "/ABSOLUTE/PATH/whatsapp-mcp-server", "run", "main.py"],
-  "env": { "DATA_DIR": "/ABSOLUTE/PATH/data" } } } }
+  "env": { "STORE_DIR": "/ABSOLUTE/PATH/whatsapp-bridge/store" } } } }
 ```
 
 The agent service must be running for search indexing, media downloads and draft delivery.

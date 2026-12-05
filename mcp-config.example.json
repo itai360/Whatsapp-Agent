@@ -1,0 +1,19 @@
+{
+  "mcpServers": {
+    "whatsapp-chief": {
+      "command": "docker",
+      "args": [
+        "compose", "-f", "/ABSOLUTE/PATH/TO/Whatsapp-Agent/docker-compose.yml",
+        "run", "--rm", "-i", "-T", "--no-deps", "mcp"
+      ]
+    },
+    "whatsapp-chief-local": {
+      "command": "uv",
+      "args": ["--directory", "/ABSOLUTE/PATH/TO/Whatsapp-Agent/whatsapp-mcp-server", "run", "main.py"],
+      "env": {
+        "STORE_DIR": "/ABSOLUTE/PATH/TO/Whatsapp-Agent/whatsapp-bridge/store",
+        "TIMEZONE": "Asia/Jerusalem"
+      }
+    }
+  }
+}
