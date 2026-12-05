@@ -117,10 +117,11 @@ class Database:
             "applied_at INTEGER NOT NULL, PRIMARY KEY (component, version))"
         )
         self.fts_tokenizer = self._pick_tokenizer()
-        files = sorted(
-            f for f in resources.files("chief.migrations").iterdir() if f.name.endswith(".sql")
-        )
+        files = self._migration_files()
         applied = {r[0] for r in c.execute("SELECT version FROM schema_migrations WHERE component='agent'")}
+        pending = [int(f.name.split("_", 1)[0]) for f in files if int(f.name.split("_", 1)[0]) not in applied]
+        if pending and applied and self.path != ":memory:":
+            self._backup_before(min(pending))
         for f in files:
             version = int(f.name.split("_", 1)[0])
             if version in applied:
@@ -138,6 +139,28 @@ class Database:
                     "INSERT INTO schema_migrations(component, version, applied_at) VALUES ('agent', ?, ?)",
                     (version, now_ts()),
                 )
+
+    def _migration_files(self) -> list:
+        return sorted(f for f in resources.files("chief.migrations").iterdir() if f.name.endswith(".sql"))
+
+    def _backup_before(self, version: int) -> Path | None:
+        """Copy an existing database before a schema migration (SQLite online
+        backup, consistent while other processes write). Stays on the same
+        private volume, mode 0600; `chief backup` is still the way to take a
+        backup off the machine."""
+        dest_dir = Path(self.path).parent / "backups"
+        try:
+            dest_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+            dest = dest_dir / f"messages-pre-v{version:03d}-{now_ts()}.db"
+            dst = sqlite3.connect(str(dest))
+            try:
+                self.conn().backup(dst)
+            finally:
+                dst.close()
+            os.chmod(dest, 0o600)
+            return dest
+        except (OSError, sqlite3.Error) as e:
+            raise RuntimeError(f"pre-migration backup failed, migration not applied: {e}") from e
 
     def _pick_tokenizer(self) -> str:
         c = self.conn()
