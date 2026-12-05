@@ -1,3 +1,36 @@
+# --- secrets & real data: never commit ---
+.env
+.env.*
+!.env.example
+secrets/
+*.key
+data/
+store/
+**/store/
 *.db
+*.db-wal
+*.db-shm
+*.db.enc
+KILL_SWITCH
 claude_desktop_config.json
 whatsapp.log
+
+# --- build output ---
+whatsapp-bridge/whatsapp-client
+whatsapp-bridge/whatsapp-bridge
+*.exe
+
+# --- python ---
+__pycache__/
+*.py[oc]
+.venv/
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+build/
+dist/
+
+# --- editors / os ---
+.DS_Store
+.idea/
+.vscode/
