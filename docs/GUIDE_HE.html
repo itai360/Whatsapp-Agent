@@ -1,0 +1,608 @@
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml" lang="he" xml:lang="he" dir="rtl">
+<head>
+  <meta charset="utf-8" />
+  <meta name="generator" content="pandoc" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=yes" />
+  <title>������������ �������� - ���������� ����������
+����������������</title>
+  <style>
+code{white-space: pre-wrap;}
+span.smallcaps{font-variant: small-caps;}
+div.columns{display: flex; gap: min(4vw, 1.5em);}
+div.column{flex: auto; overflow-x: auto;}
+div.hanging-indent{margin-left: 1.5em; text-indent: -1.5em;}
+
+ul.task-list[class]{list-style: none;}
+ul.task-list li input[type="checkbox"] {
+font-size: inherit;
+width: 0.8em;
+margin: 0 0.8em 0.2em -1.6em;
+vertical-align: middle;
+}
+.display.math{display: block; text-align: center; margin: 0.5rem auto;}
+
+pre > code.sourceCode { white-space: pre; position: relative; }
+pre > code.sourceCode > span { line-height: 1.25; }
+pre > code.sourceCode > span:empty { height: 1.2em; }
+.sourceCode { overflow: visible; }
+code.sourceCode > span { color: inherit; text-decoration: inherit; }
+div.sourceCode { margin: 1em 0; }
+pre.sourceCode { margin: 0; }
+@media screen {
+div.sourceCode { overflow: auto; }
+}
+@media print {
+pre > code.sourceCode { white-space: pre-wrap; }
+pre > code.sourceCode > span { text-indent: -5em; padding-left: 5em; }
+}
+pre.numberSource code
+{ counter-reset: source-line 0; }
+pre.numberSource code > span
+{ position: relative; left: -4em; counter-increment: source-line; }
+pre.numberSource code > span > a:first-child::before
+{ content: counter(source-line);
+position: relative; left: -1em; text-align: right; vertical-align: baseline;
+border: none; display: inline-block;
+-webkit-touch-callout: none; -webkit-user-select: none;
+-khtml-user-select: none; -moz-user-select: none;
+-ms-user-select: none; user-select: none;
+padding: 0 4px; width: 4em;
+color: #aaaaaa;
+}
+pre.numberSource { margin-left: 3em; border-left: 1px solid #aaaaaa; padding-left: 4px; }
+div.sourceCode
+{ }
+@media screen {
+pre > code.sourceCode > span > a:first-child::before { text-decoration: underline; }
+}
+code span.al { color: #ff0000; font-weight: bold; } 
+code span.an { color: #60a0b0; font-weight: bold; font-style: italic; } 
+code span.at { color: #7d9029; } 
+code span.bn { color: #40a070; } 
+code span.bu { color: #008000; } 
+code span.cf { color: #007020; font-weight: bold; } 
+code span.ch { color: #4070a0; } 
+code span.cn { color: #880000; } 
+code span.co { color: #60a0b0; font-style: italic; } 
+code span.cv { color: #60a0b0; font-weight: bold; font-style: italic; } 
+code span.do { color: #ba2121; font-style: italic; } 
+code span.dt { color: #902000; } 
+code span.dv { color: #40a070; } 
+code span.er { color: #ff0000; font-weight: bold; } 
+code span.ex { } 
+code span.fl { color: #40a070; } 
+code span.fu { color: #06287e; } 
+code span.im { color: #008000; font-weight: bold; } 
+code span.in { color: #60a0b0; font-weight: bold; font-style: italic; } 
+code span.kw { color: #007020; font-weight: bold; } 
+code span.op { color: #666666; } 
+code span.ot { color: #007020; } 
+code span.pp { color: #bc7a00; } 
+code span.sc { color: #4070a0; } 
+code span.ss { color: #bb6688; } 
+code span.st { color: #4070a0; } 
+code span.va { color: #19177c; } 
+code span.vs { color: #4070a0; } 
+code span.wa { color: #60a0b0; font-weight: bold; font-style: italic; } 
+</style>
+  <style type="text/css">body{direction:rtl;font-family:-apple-system,"Segoe UI",Arial,sans-serif;max-width:860px;margin:2em auto;padding:0 1em;line-height:1.6;color:#222}
+table{border-collapse:collapse;width:100%;margin:1em 0}th,td{border:1px solid #ccc;padding:.4em .6em;text-align:right;vertical-align:top}
+th{background:#f3f3f3}pre,code{direction:ltr;text-align:left;unicode-bidi:embed;background:#f6f8fa;border-radius:4px}
+pre{padding:.7em;overflow-x:auto}code{padding:0 .2em}h1,h2{border-bottom:1px solid #eee;padding-bottom:.2em}
+@media print{pre{white-space:pre-wrap}}
+</style>
+</head>
+<body>
+<h1 id="המדריך-המלא---הסוכן-האישי-בוואטסאפ">המדריך המלא - הסוכן האישי
+בוואטסאפ</h1>
+<p>המדריך מסביר איך הסוכן עובד, איך משתמשים בו מתוך וואטסאפ, איך מתחזקים
+אותו ואיך מעבירים אותו לשרת כדי שיעבוד גם כשהמחשב כבוי.</p>
+<hr />
+<h2 id="איך-זה-עובד-בקצרה">1. איך זה עובד, בקצרה</h2>
+<ul>
+<li><strong>הגשר (bridge)</strong> מחובר לוואטסאפ שלך כ”מכשיר מקושר”,
+בדיוק כמו וואטסאפ ווב.</li>
+<li><strong>הסוכן (agent)</strong> קורא רק את הצ’אטים שאישרת. הוא מזהה
+מי מחכה לך, מה הבטחת, חשבוניות, פגישות ועוד.</li>
+<li>הסוכן מדבר איתך רק <strong>בצ’אט עם עצמך</strong> בוואטסאפ (“הודעה
+לעצמי”).</li>
+<li><strong>הסוכן אף פעם לא שולח הודעה לאף אחד אחר בלי אישור שלך עם קוד
+חד-פעמי.</strong> לקוחות לא מקבלים תשובות אוטומטיות.</li>
+<li>כל המידע נשמר אצלך (במחשב או בשרת שלך), לא ב-GitHub.</li>
+<li>בינה מלאכותית חיצונית (Claude) כבויה כברירת מחדל. היא פועלת רק אם
+הפעלת אותה במפורש.</li>
+</ul>
+<hr />
+<h2 id="פקודות-שימושיות-בוואטסאפ">2. פקודות שימושיות בוואטסאפ</h2>
+<p>כותבים בצ’אט עם עצמך. אפשר גם בהודעה קולית.</p>
+<table>
+<thead>
+<tr class="header">
+<th>מה רוצים</th>
+<th>מה כותבים</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>מרכז השליטה</td>
+<td><em>תפריט</em> / <em>דשבורד</em></td>
+</tr>
+<tr class="even">
+<td>מה חדש היום</td>
+<td><em>סיכום</em></td>
+</tr>
+<tr class="odd">
+<td>סיכום שבועי</td>
+<td><em>סיכום שבועי</em></td>
+</tr>
+<tr class="even">
+<td>מי מחכה לתשובה ממני</td>
+<td><em>מי מחכה לי</em> / <em>מי מחכה לי יותר מיומיים</em></td>
+</tr>
+<tr class="odd">
+<td>משימות</td>
+<td><em>משימות</em> / <em>משימות דחופות</em> / <em>משימות
+להיום</em></td>
+</tr>
+<tr class="even">
+<td>מה הבטחתי</td>
+<td><em>הבטחות</em></td>
+</tr>
+<tr class="odd">
+<td>למי אני מחכה</td>
+<td><em>מחכה ללקוח</em></td>
+</tr>
+<tr class="even">
+<td>דדליינים ותזכורות</td>
+<td><em>דדליינים</em></td>
+</tr>
+<tr class="odd">
+<td>חשבוניות להוצאה</td>
+<td><em>חשבוניות</em></td>
+</tr>
+<tr class="even">
+<td>הוספת חשבונית ידנית</td>
+<td><em>חשבונית לדניאל 1200 ₪ על עיצוב אתר</em></td>
+</tr>
+<tr class="odd">
+<td>אירועים ופגישות</td>
+<td><em>אירועים</em></td>
+</tr>
+<tr class="even">
+<td>הוספת אירוע ידנית</td>
+<td><em>תכניס ללו”ז פגישה עם דניאל מחר ב-10</em></td>
+</tr>
+<tr class="odd">
+<td>תזכורת</td>
+<td><em>תזכיר לי מחר ב-10 לחזור לדניאל</em></td>
+</tr>
+<tr class="even">
+<td>חיפוש</td>
+<td><em>חפש פרקט</em> או שאלה חופשית: <em>מה נועה אמרה על
+הלוגו?</em></td>
+</tr>
+<tr class="odd">
+<td>סיכום שיחה</td>
+<td><em>סכם את השיחה עם דניאל</em></td>
+</tr>
+<tr class="even">
+<td>הצגת שיחה</td>
+<td><em>הצג שיחה עם נועה</em></td>
+</tr>
+<tr class="odd">
+<td>מסמכים</td>
+<td><em>מסמכים</em> / <em>מסמכים מדניאל</em> / <em>שלח לי את הצעת
+המחיר</em></td>
+</tr>
+<tr class="even">
+<td>ניסוח הודעה</td>
+<td><em>נסח תשובה לנועה</em> / <em>שלח לנועה: טקסט</em></td>
+</tr>
+<tr class="odd">
+<td>אישור שליחה</td>
+<td><em>אשר שליחה 482913</em> (הקוד שקיבלת עם הטיוטה)</td>
+</tr>
+<tr class="even">
+<td>סימון כבוצע</td>
+<td><em>סמן כבוצע 2</em> / <em>טופל</em></td>
+</tr>
+<tr class="odd">
+<td>דחייה</td>
+<td><em>דחה למחר</em></td>
+</tr>
+<tr class="even">
+<td>הפסקת תזכורת</td>
+<td><em>אל תזכיר שוב</em></td>
+</tr>
+<tr class="odd">
+<td>הרשאות</td>
+<td><em>הרשאות</em></td>
+</tr>
+<tr class="even">
+<td>ייבוא כל הצ’אטים</td>
+<td><em>יישור קו</em></td>
+</tr>
+<tr class="odd">
+<td>הגדרות</td>
+<td><em>הגדרות</em></td>
+</tr>
+<tr class="even">
+<td>מצב החיבור</td>
+<td><em>סטטוס</em></td>
+</tr>
+<tr class="odd">
+<td>עצירת חירום</td>
+<td><em>עצור הכל</em></td>
+</tr>
+<tr class="even">
+<td>מה הסוכן קרא</td>
+<td><em>מה קראת?</em></td>
+</tr>
+<tr class="odd">
+<td>יומן פעולות הסוכן</td>
+<td><em>יומן</em></td>
+</tr>
+<tr class="even">
+<td>עזרה</td>
+<td><em>עזרה</em></td>
+</tr>
+</tbody>
+</table>
+<p><strong>ניווט:</strong> מספר בוחר אפשרות מהרשימה האחרונה.
+<em>עוד</em> מציג עמוד נוסף, <em>חזור</em> חוזר אחורה, <em>תפרט</em>
+מרחיב ו-<em>תמשיך</em> ממשיך הודעה ארוכה.</p>
+<p>מספר תמיד מתייחס לרשימה שהוצגה לך, גם אם בינתיים הגיעו פריטים חדשים.
+רשימה ישנה לא תפעל בטעות על פריט חדש.</p>
+<hr />
+<h2 id="הרשאות---מה-הסוכן-רשאי-לקרוא">3. הרשאות - מה הסוכן רשאי
+לקרוא</h2>
+<p>לכל צ’אט יש רמת הרשאה:</p>
+<table>
+<colgroup>
+<col style="width: 50%" />
+<col style="width: 50%" />
+</colgroup>
+<thead>
+<tr class="header">
+<th>רמה</th>
+<th>משמעות</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>🙈 מוסתר (ברירת מחדל)</td>
+<td>הסוכן לא שומר ולא קורא כלום מהצ’אט</td>
+</tr>
+<tr class="even">
+<td>👁 קריאה בלבד</td>
+<td>הסוכן קורא ומזהה משימות, אבל לא יכול אפילו להכין הודעה לשם</td>
+</tr>
+<tr class="odd">
+<td>✉️ קריאה ושליחה</td>
+<td>הסוכן יכול <strong>להכין</strong> טיוטה. השליחה עדיין רק אחרי קוד
+אישור ממך</td>
+</tr>
+<tr class="even">
+<td>🗑 לעולם לא לשמור</td>
+<td>מוחק כל מה שנשמר מהצ’אט ולא שומר יותר</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li><strong>הרחבת גישה</strong> (למשל ממוסתר לקריאה) דורשת את קוד ה-PIN
+שלך.</li>
+<li><strong>הסתרה</strong> של צ’אט מוחקת את כל מה שהסוכן הסיק ממנו
+(משימות, חיפוש, אירועים).</li>
+</ul>
+<h3 id="אישור-כמה-צאטים-בבת-אחת">אישור כמה צ’אטים בבת אחת</h3>
+<ol type="1">
+<li>כותבים <em>הרשאות</em> או <em>יישור קו</em> ← <em>1</em>.</li>
+<li>כותבים את המספרים, למשל <em>1 3 5 8</em>.</li>
+<li>בוחרים <em>1</em> לקריאה בלבד או <em>2</em> לקריאה ושליחה.</li>
+<li>מקלידים PIN.</li>
+</ol>
+<p>קיצור: <em>1 3 5 שליחה</em> (קריאה ושליחה) או <em>1 3 5 קריאה</em>
+(קריאה בלבד).</p>
+<h3 id="אנשי-קשר-שלא-שמורים-בטלפון">אנשי קשר שלא שמורים בטלפון</h3>
+<p>אם איש קשר לא שמור אצלך, הסוכן מציג את <strong>השם שהוא עצמו הגדיר
+בוואטסאפ</strong> במקום מספר. השם מתעדכן: - כשהוא שולח הודעה, - בייבוא
+היסטוריה, - בכל <em>יישור קו</em>.</p>
+<p>אם עדיין מופיע מספר, האדם לא הגדיר שם בוואטסאפ, או שעוד לא התקבלה
+ממנו הודעה.</p>
+<hr />
+<h2 id="יישור-קו---כל-הצאטים-וההיסטוריה">4. יישור קו - כל הצ’אטים
+וההיסטוריה</h2>
+<p>כותבים <em>יישור קו</em>.</p>
+<p><strong>שלב 1 - רשימת כל הצ’אטים:</strong> הסוכן מביא את השמות של כל
+אנשי הקשר והקבוצות, גם מי שמעולם לא כתב. רק שמות, בלי הודעות. מאשרים את
+מי שרוצים (ראו “אישור כמה צ’אטים בבת אחת”).</p>
+<p><strong>שלב 2 - ייבוא היסטוריה (לא חובה):</strong> בוחרים <em>2</em>
+ומקלידים PIN. 1. הסוכן מתנתק מוואטסאפ ומציג QR חדש. 2. סורקים: וואטסאפ
+בטלפון ← הגדרות ← מכשירים מקושרים ← קישור מכשיר. 3. במחשב רואים את ה-QR
+עם: <code>bash    docker compose logs -f bridge</code> 4. יוצאים מהלוג
+עם Control+C.</p>
+<p>מה מיובא: עד 90 יום אחורה (ההגדרה <code>HISTORY_SYNC_DAYS</code>
+בקובץ <code>.env</code>), רק לצ’אטים שאישרת. צ’אטים מוסתרים לא נשמרים גם
+בייבוא.</p>
+<p><strong>כדאי לדעת:</strong> ניתוח ההיסטוריה לא שולח מאות התראות. מה
+שישן מופיע בסיכומים ולא כהתראה.</p>
+<hr />
+<h2 id="משימות-מי-מחכה-לי-והבטחות">5. משימות, מי מחכה לי והבטחות</h2>
+<p>הסוכן מזהה לבד: - <strong>מי מחכה לך</strong>: מישהו שאל או ביקש משהו
+ולא ענית. - <strong>הבטחות שלך</strong>: למשל “אשלח לך את התוכניות עד
+חמישי”. זו משימה עם תאריך יעד, רק אם התאריך נכתב במפורש. - <strong>סגירה
+אוטומטית</strong>: כששלחת את הקובץ או ענית, הפריט נסגר לבד. -
+<strong>למי את מחכה</strong>: שאלת לקוח ועוד לא ענה.</p>
+<p>כללים: - תאריכי יעד אף פעם לא מומצאים. - אם שינית משימה ידנית, הניתוח
+האוטומטי לא ידרוס את ההחלטה שלך. - אותה בקשה לא תיצור שתי משימות.</p>
+<p>בכל פריט אפשר: ✅ טופל, ⏰ תזכיר מחר, ✍️ נסח תשובה, 💬 הצג שיחה, 🔕
+אל תזכיר שוב.</p>
+<hr />
+<h2 id="חשבוניות-להוצאה">6. חשבוניות להוצאה</h2>
+<p>הסוכן <strong>לא מוציא חשבוניות</strong>. הוא מזכיר לך להוציא, עם
+הפרטים הנכונים מהצ’אט.</p>
+<ul>
+<li>מזהה בקשות כמו “אפשר חשבונית על הפגישה?” או הבטחה שלך כמו “אוציא לך
+חשבונית מחר”.</li>
+<li>אוסף רק פרטים שנכתבו בצ’אט: על שם, ח.פ / ע.מ, סכום, מע”מ, עבור מה,
+מייל.</li>
+<li>פרט חסר מסומן ב-❓ “לא נכתב בצ’אט”. לא מנחשים.</li>
+<li>כששולחים קובץ חשבונית או כותבים “הוצאתי את החשבונית”, הפריט
+נסגר.</li>
+<li><em>חשבוניות</em> מציג את הרשימה. <em>חשבונית לדניאל 1200 ₪ על עיצוב
+אתר</em> מוסיף ידנית.</li>
+</ul>
+<hr />
+<h2 id="אירועים-ויומן-גוגל-ואפל">7. אירועים ויומן (גוגל ואפל)</h2>
+<ul>
+<li><p>הסוכן מזהה פגישות ואירועים <strong>עם זמן מפורש</strong>, למשל
+“נפגש מחר ב-10:30”. כשמזוהה אירוע חדש, מגיעה התראה.</p></li>
+<li><p><em>אירועים</em> מציג את הרשימה. בוחרים אירוע, ואז:</p>
+<ol type="1">
+<li>🟦 <strong>יומן גוגל</strong>: קישור לאירוע עם הפרטים כבר בפנים,
+ולוחצים “שמירה”.</li>
+<li>🍎 <strong>יומן אפל</strong>: קובץ, פותחים אותו ובוחרים “הוסף ללוח
+השנה”.</li>
+<li>✅ <strong>הוספתי</strong>: כדי שלא אזכיר שוב.</li>
+<li>🗑 <strong>לא רלוונטי</strong>.</li>
+</ol></li>
+<li><p>הוספה ידנית: <em>תכניס ללו”ז פגישה עם דניאל מחר
+ב-10</em>.</p></li>
+<li><p>הסוכן לא מחובר ליומן שלך ולא מוסיף כלום לבד.</p></li>
+<li><p>כדי שהקישור ייפתח בחשבון הגוגל הנכון, מוסיפים לקובץ
+<code>.env</code> (רק אצלך, אף פעם לא ב-GitHub):</p>
+<pre><code>GOOGLE_CALENDAR_ACCOUNT=המייל-שלך@gmail.com</code></pre></li>
+</ul>
+<hr />
+<h2 id="טיוטות-ושליחה">8. טיוטות ושליחה</h2>
+<ol type="1">
+<li><em>נסח תשובה לנועה</em> או <em>שלח לנועה: טקסט</em>.</li>
+<li>הסוכן מציג את הנמען המדויק, את הנוסח ואת קוד האישור.</li>
+<li>כותבים <em>אשר שליחה <קוד></em>.</li>
+</ol>
+<p>הקוד: - חד-פעמי, - בתוקף 10 דקות, - קשור לנמען ולנוסח המדויקים. שינוי
+בנוסח דורש קוד חדש.</p>
+<p>הבינה המלאכותית אף פעם לא רואה את הקוד ולא יכולה לאשר לבד. שליחה
+אפשרית רק לצ’אט ברמת “קריאה ושליחה”.</p>
+<hr />
+<h2 id="סיכומים-והתראות">9. סיכומים והתראות</h2>
+<ul>
+<li><strong>סיכום יומי</strong>: כל בוקר ב-08:00. לשינוי: <em>סיכום יומי
+ב-7:30</em>. ימים: <em>סיכום רק בימי חול</em>.</li>
+<li><strong>סיכום שבועי</strong>: ביום ראשון בבוקר.</li>
+<li><strong>התראות יזומות</strong>: בקשות דחופות, דדליינים מתקרבים,
+מישהו שמחכה הרבה זמן, חשבונית חדשה, פגישה חדשה.</li>
+<li><strong>שעות שקט</strong>: <em>שעות שקט מ-22 עד 7</em>. התראות
+שמגיעות בשעות האלה מחכות לבוקר.</li>
+<li><strong>מצב קצר</strong>: <em>מצב קצר</em> מקצר את הסיכום.</li>
+<li><strong>כיבוי התראות</strong>: <em>כבה התראות</em> / <em>הפעל
+התראות</em>.</li>
+</ul>
+<p>אם החיבור לוואטסאפ מנותק, או שסנכרון היסטוריה עוד רץ, הסיכום אומר את
+זה במפורש ולא מציג תמונה חלקית כאילו היא מלאה.</p>
+<hr />
+<h2 id="בינה-מלאכותית-לא-חובה">10. בינה מלאכותית (לא חובה)</h2>
+<ul>
+<li>בלי AI הסוכן עובד עם חוקים מקומיים: זיהוי משימות, חיפוש,
+סיכומים.</li>
+<li>עם AI (Claude) הוא עונה גם על שאלות חופשיות ומנסח טוב יותר.</li>
+<li>הפעלה: <em>הפעל AI</em> (דורש PIN ומפתח API ב-<code>.env</code>).
+כיבוי: <em>כבה AI</em>.</li>
+<li>יש תקרת עלות יומית וחודשית (<code>LLM_DAILY_BUDGET_USD</code>,
+<code>LLM_MONTHLY_BUDGET_USD</code>). <em>עלויות</em> מציג את
+השימוש.</li>
+<li>נשלח ל-AI רק מידע מצ’אטים מורשים, ורק מה שרלוונטי לשאלה.</li>
+</ul>
+<hr />
+<h2 id="אבטחה-ופרטיות">11. אבטחה ופרטיות</h2>
+<ul>
+<li><strong>עצירת חירום</strong>: <em>עצור הכל</em> מנתק את הסוכן
+מוואטסאפ ועוצר כל שליחה. במחשב:
+<code>docker compose exec agent chief resume</code> משחרר.</li>
+<li>אף שירות לא פתוח לאינטרנט.</li>
+<li>סשן הוואטסאפ נשמר מוצפן. המפתח בתיקייה <code>secrets/</code>.</li>
+<li><strong>לעולם לא להעלות ל-GitHub</strong>: את <code>.env</code>, את
+<code>secrets/</code>, גיבויים או קבצי <code>chief-data.tgz</code>.</li>
+<li><em>מה קראת?</em> מראה בדיוק מה הסוכן קרא, ו-<em>יומן</em> מציג את
+יומן הפעולות.</li>
+<li>לקוחות לא יודעים שיש סוכן, כי שום דבר לא מגיע אליהם בלי האישור
+שלך.</li>
+</ul>
+<hr />
+<h2 id="עדכון-לגרסה-חדשה">12. עדכון לגרסה חדשה</h2>
+<p>במחשב או בשרת שבו הסוכן רץ:</p>
+<div class="sourceCode" id="cb2"><pre class="sourceCode bash"><code class="sourceCode bash"><span id="cb2-1"><a href="#cb2-1" aria-hidden="true" tabindex="-1"></a><span class="bu">cd</span> ~/Whatsapp-Agent <span class="kw">&amp;&amp;</span> <span class="fu">git</span> pull</span></code></pre></div>
+<div class="sourceCode" id="cb3"><pre class="sourceCode bash"><code class="sourceCode bash"><span id="cb3-1"><a href="#cb3-1" aria-hidden="true" tabindex="-1"></a><span class="ex">docker</span> compose up <span class="at">-d</span> <span class="at">--build</span></span></code></pre></div>
+<div class="sourceCode" id="cb4"><pre class="sourceCode bash"><code class="sourceCode bash"><span id="cb4-1"><a href="#cb4-1" aria-hidden="true" tabindex="-1"></a><span class="ex">docker</span> compose ps</span></code></pre></div>
+<p>שתי השורות צריכות להראות <code>healthy</code>. העדכון לא מנתק את
+וואטסאפ ולא מוחק מידע. לפני שינוי במבנה מסד הנתונים נשמר גיבוי אוטומטי
+בתוך תיקיית הנתונים (<code>store/backups</code>).</p>
+<hr />
+<h2 id="האם-המחשב-חייב-להישאר-דולק">13. האם המחשב חייב להישאר דולק?</h2>
+<p><strong>כן, כל עוד הסוכן רץ על המק.</strong> כשהמחשב כבוי או ישן: -
+הסוכן לא עונה ולא שולח סיכומים. - הודעות חדשות לא אובדות. וואטסאפ שומר
+אותן, והסוכן מעבד אותן כשהמחשב חוזר. סיכום בוקר שהוחמץ נשלח באיחור של עד
+3 שעות, אחרת מדולג.</p>
+<p>יש שתי דרכים לעבוד בלי תלות במחשב:</p>
+<h3 id="אפשרות-א-מומלצת-שרת-קטן-בענן">אפשרות א’ (מומלצת): שרת קטן
+בענן</h3>
+<p>שרת וירטואלי (VPS) שפועל 24/7.</p>
+<table>
+<colgroup>
+<col style="width: 33%" />
+<col style="width: 33%" />
+<col style="width: 33%" />
+</colgroup>
+<thead>
+<tr class="header">
+<th>ספק</th>
+<th>גודל מומלץ</th>
+<th>מחיר משוער</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>Hetzner (שרת באירופה)</td>
+<td>CX22 או דומה: 2 מעבדים, 4GB זיכרון</td>
+<td>כ-4-6 יורו לחודש</td>
+</tr>
+<tr class="even">
+<td>DigitalOcean / Vultr / Linode</td>
+<td>2 מעבדים, 4GB</td>
+<td>כ-20-24 דולר לחודש</td>
+</tr>
+</tbody>
+</table>
+<p>המחירים משתנים, כדאי לבדוק באתר הספק. בוחרים מערכת <strong>Ubuntu
+24.04</strong>.</p>
+<p><strong>מה עם Cloudflare?</strong> Cloudflare לא מתאים להריץ את הסוכן
+עצמו. החיבור לוואטסאפ צריך חיבור פתוח כל הזמן ואחסון קבוע, ו-Cloudflare
+Workers / Containers לא מספקים את זה (הם “נרדמים” ולא שומרים קבצים).
+Cloudflare כן שימושי כתוספת: Cloudflare Tunnel יכול לאפשר כניסה מאובטחת
+לשרת בלי לפתוח בו אף פורט. זה לא חובה.</p>
+<p><strong>פרטיות:</strong> בשרת בענן, המידע שמור על דיסק של חברת
+האחסון. סשן הוואטסאפ מוצפן, אבל ההודעות שמורות במסד הנתונים. כדאי לבחור
+ספק אמין, בשרת באירופה, ולהגדיר כניסה עם מפתח SSH.</p>
+<h4 id="העברה-לשרת---צעד-אחר-צעד-בלי-סריקת-qr-מחדש-ובלי-לאבד-מידע">העברה
+לשרת - צעד אחר צעד (בלי סריקת QR מחדש ובלי לאבד מידע)</h4>
+<p><strong>1. הכנת השרת</strong> (פעם אחת). מהמק מתחברים לשרת (את הכתובת
+מקבלים מהספק):</p>
+<div class="sourceCode" id="cb5"><pre class="sourceCode bash"><code class="sourceCode bash"><span id="cb5-1"><a href="#cb5-1" aria-hidden="true" tabindex="-1"></a><span class="fu">ssh</span> root@כתובת-השרת</span></code></pre></div>
+<p>בשרת:</p>
+<div class="sourceCode" id="cb6"><pre class="sourceCode bash"><code class="sourceCode bash"><span id="cb6-1"><a href="#cb6-1" aria-hidden="true" tabindex="-1"></a><span class="fu">mkdir</span> <span class="at">-p</span> ~/Whatsapp-Agent</span></code></pre></div>
+<p><strong>2. במק: מעבירים את התיקייה לשרת.</strong> פותחים טרמינל
+<strong>חדש במק</strong> (לא בשרת):</p>
+<div class="sourceCode" id="cb7"><pre class="sourceCode bash"><code class="sourceCode bash"><span id="cb7-1"><a href="#cb7-1" aria-hidden="true" tabindex="-1"></a><span class="bu">cd</span> ~/Whatsapp-Agent <span class="kw">&amp;&amp;</span> <span class="ex">./scripts/move-data.sh</span> export</span></code></pre></div>
+<p>הפקודה עוצרת את הסוכן במק ויוצרת קובץ נתונים
+(<code>chief-data.tgz</code>). מעכשיו <strong>לא מפעילים יותר את הסוכן
+במק</strong>. שני מכשירים עם אותו סשן גורמים לוואטסאפ לנתק אותו.</p>
+<div class="sourceCode" id="cb8"><pre class="sourceCode bash"><code class="sourceCode bash"><span id="cb8-1"><a href="#cb8-1" aria-hidden="true" tabindex="-1"></a><span class="fu">rsync</span> <span class="at">-a</span> ~/Whatsapp-Agent/ root@כתובת-השרת:~/Whatsapp-Agent/</span></code></pre></div>
+<p>התיקייה עוברת כולל <code>.env</code>, <code>secrets/</code> וקובץ
+הנתונים.</p>
+<p><strong>3. בשרת: התקנה והפעלה.</strong></p>
+<div class="sourceCode" id="cb9"><pre class="sourceCode bash"><code class="sourceCode bash"><span id="cb9-1"><a href="#cb9-1" aria-hidden="true" tabindex="-1"></a><span class="bu">cd</span> ~/Whatsapp-Agent <span class="kw">&amp;&amp;</span> <span class="fu">sh</span> scripts/server-setup.sh</span></code></pre></div>
+<div class="sourceCode" id="cb10"><pre class="sourceCode bash"><code class="sourceCode bash"><span id="cb10-1"><a href="#cb10-1" aria-hidden="true" tabindex="-1"></a><span class="ex">./scripts/move-data.sh</span> import</span></code></pre></div>
+<div class="sourceCode" id="cb11"><pre class="sourceCode bash"><code class="sourceCode bash"><span id="cb11-1"><a href="#cb11-1" aria-hidden="true" tabindex="-1"></a><span class="ex">docker</span> compose up <span class="at">-d</span> <span class="at">--build</span></span></code></pre></div>
+<div class="sourceCode" id="cb12"><pre class="sourceCode bash"><code class="sourceCode bash"><span id="cb12-1"><a href="#cb12-1" aria-hidden="true" tabindex="-1"></a><span class="ex">docker</span> compose ps</span></code></pre></div>
+<p>כששתי השורות <code>healthy</code>, כתבי <em>סטטוס</em> בוואטסאפ. אמור
+להופיע 🟢 מחובר.</p>
+<p><strong>4. ניקוי.</strong> אחרי שהכול עובד, מוחקים את קובץ הנתונים
+משני המקומות. במק:</p>
+<div class="sourceCode" id="cb13"><pre class="sourceCode bash"><code class="sourceCode bash"><span id="cb13-1"><a href="#cb13-1" aria-hidden="true" tabindex="-1"></a><span class="fu">rm</span> ~/Whatsapp-Agent/chief-data.tgz</span></code></pre></div>
+<p>בשרת:</p>
+<div class="sourceCode" id="cb14"><pre class="sourceCode bash"><code class="sourceCode bash"><span id="cb14-1"><a href="#cb14-1" aria-hidden="true" tabindex="-1"></a><span class="fu">rm</span> ~/Whatsapp-Agent/chief-data.tgz</span></code></pre></div>
+<p>אפשר גם לכבות את Colima במק:</p>
+<div class="sourceCode" id="cb15"><pre class="sourceCode bash"><code class="sourceCode bash"><span id="cb15-1"><a href="#cb15-1" aria-hidden="true" tabindex="-1"></a><span class="ex">colima</span> stop</span></code></pre></div>
+<p><strong>אם משהו לא הסתדר:</strong> אפשר לחזור למק. מעתיקים את קובץ
+הנתונים בחזרה, מריצים <code>./scripts/move-data.sh import</code> (אחרי
+מחיקת הנתונים הישנים) ומפעילים שוב. בכל רגע הסוכן רץ במקום אחד בלבד.
+במקרה הגרוע ביותר, <em>יישור קו</em> ← ייבוא היסטוריה יוצר QR חדש והכול
+נטען מחדש מוואטסאפ.</p>
+<p><strong>עדכונים בשרת:</strong> אם בשרת אין גישה ל-GitHub, מעדכנים
+מהמק:</p>
+<div class="sourceCode" id="cb16"><pre class="sourceCode bash"><code class="sourceCode bash"><span id="cb16-1"><a href="#cb16-1" aria-hidden="true" tabindex="-1"></a><span class="bu">cd</span> ~/Whatsapp-Agent <span class="kw">&amp;&amp;</span> <span class="fu">git</span> pull <span class="kw">&amp;&amp;</span> <span class="fu">rsync</span> <span class="at">-a</span> <span class="at">--exclude</span> chief-data.tgz ~/Whatsapp-Agent/ root@כתובת-השרת:~/Whatsapp-Agent/</span></code></pre></div>
+<p>ואז בשרת:</p>
+<div class="sourceCode" id="cb17"><pre class="sourceCode bash"><code class="sourceCode bash"><span id="cb17-1"><a href="#cb17-1" aria-hidden="true" tabindex="-1"></a><span class="bu">cd</span> ~/Whatsapp-Agent <span class="kw">&amp;&amp;</span> <span class="ex">docker</span> compose up <span class="at">-d</span> <span class="at">--build</span></span></code></pre></div>
+<h3 id="אפשרות-ב-להשאיר-את-המק-ער">אפשרות ב’: להשאיר את המק ער</h3>
+<ul>
+<li><p>המק חייב להיות מחובר לחשמל ולא במצב שינה. המסך יכול להיות
+כבוי.</p></li>
+<li><p>הגדרות מערכת ← סוללה / חיסכון באנרגיה ← “מנע מהמחשב לעבור לשינה
+אוטומטית כשהמסך כבוי”.</p></li>
+<li><p>מחשב נייד עם מכסה סגור נכנס לשינה, אלא אם מחובר מסך
+חיצוני.</p></li>
+<li><p>אחרי הפעלה מחדש של המק צריך להריץ:</p>
+<div class="sourceCode" id="cb18"><pre class="sourceCode bash"><code class="sourceCode bash"><span id="cb18-1"><a href="#cb18-1" aria-hidden="true" tabindex="-1"></a><span class="ex">colima</span> start <span class="at">--cpu</span> 2 <span class="at">--memory</span> 4</span></code></pre></div>
+<p>הקונטיינרים עולים לבד אחרי זה.</p></li>
+</ul>
+<hr />
+<h2 id="גיבוי-ושחזור">14. גיבוי ושחזור</h2>
+<p>גיבוי (רץ בזמן שהסוכן עובד):</p>
+<div class="sourceCode" id="cb19"><pre class="sourceCode bash"><code class="sourceCode bash"><span id="cb19-1"><a href="#cb19-1" aria-hidden="true" tabindex="-1"></a><span class="ex">docker</span> compose exec agent chief backup /data/backups/manual.tar.gz</span></code></pre></div>
+<p>הקובץ נשמר בתוך תיקיית הנתונים של הסוכן. הגיבוי מכיל הודעות פרטיות,
+ולכן כדאי לשמור עותק מוצפן בלבד. בנוסף, צריך לשמור במקום בטוח את התיקייה
+<code>secrets/</code>: בלי <code>session_encryption_key</code> אי אפשר
+לפתוח את הסשן, ויהיה צורך לסרוק QR מחדש.</p>
+<hr />
+<h2 id="תקלות-נפוצות">15. תקלות נפוצות</h2>
+<table>
+<colgroup>
+<col style="width: 50%" />
+<col style="width: 50%" />
+</colgroup>
+<thead>
+<tr class="header">
+<th>תקלה</th>
+<th>מה עושים</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td><code>Cannot connect to the Docker daemon</code> במק</td>
+<td><code>colima start --cpu 2 --memory 4</code></td>
+</tr>
+<tr class="even">
+<td><code>no configuration file provided</code></td>
+<td>צריך להיות בתיקייה: <code>cd ~/Whatsapp-Agent</code></td>
+</tr>
+<tr class="odd">
+<td>הסוכן לא עונה בוואטסאפ</td>
+<td><code>docker compose ps</code>. אם לא <code>healthy</code>:
+<code>docker compose logs --tail 50 bridge agent</code></td>
+</tr>
+<tr class="even">
+<td>🔴 לא מחובר / התנתקת מהמכשיר המקושר</td>
+<td><code>docker compose logs -f bridge</code> וסריקת ה-QR מחדש</td>
+</tr>
+<tr class="odd">
+<td>מופיע מספר במקום שם</td>
+<td><em>יישור קו</em> מעדכן שמות. אם עדיין מספר, האדם לא הגדיר שם
+בוואטסאפ</td>
+</tr>
+<tr class="even">
+<td>לא מופיעה משימה שציפית לה</td>
+<td>בודקים שהצ’אט מאושר לקריאה (<em>הרשאות</em>). הודעות מלפני האישור לא
+נשמרו, ו-<em>יישור קו</em> ← ייבוא היסטוריה מביא אותן</td>
+</tr>
+<tr class="odd">
+<td>התראות מרובות מדי</td>
+<td><em>שעות שקט</em>, <em>כבה התראות</em>, או <em>אל תזכיר שוב</em> על
+פריט</td>
+</tr>
+<tr class="even">
+<td>חירום</td>
+<td><em>עצור הכל</em> בוואטסאפ, או במחשב/שרת:
+<code>docker compose stop</code></td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2 id="מה-בפיתוח">16. מה בפיתוח</h2>
+<p>השדרוג ל”מנהלת משרד” לסטודיו (פרויקטים, מעקב שינויים בתכנון, רשימות
+לאוטוקאד, הכנה לפגישות, סיכומי פגישות מהקלטה, הצעות מחיר ותשלומים, דוח
+שבועי ביום חמישי, ניהול אישי והפרדה בין עסקי לאישי) נמצא בעבודה. התוכנית
+המלאה נמצאת בקובץ <code>UPGRADE_PLAN.md</code>. המדריך הזה יתעדכן עם כל
+שלב.</p>
+</body>
+</html>

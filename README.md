@@ -10,6 +10,8 @@ Built on [lharries/whatsapp-mcp](https://github.com/lharries/whatsapp-mcp) (MIT)
 
 > **Important:** the bridge uses an unofficial WhatsApp Web protocol (whatsmeow). Automating a WhatsApp account this way is against WhatsApp's terms and can get the number restricted. Try it with a **test number** first. The bridge refuses to link a production number unless you set `WA_ACCOUNT_ROLE=production`, `WA_EXPECTED_PHONE` and an explicit acknowledgement. This project does not and will not include any mechanism to evade blocking or disguise automation.
 
+> **Hebrew user guide:** [docs/GUIDE_HE.md](docs/GUIDE_HE.md) (also as [GUIDE_HE.html](docs/GUIDE_HE.html) for printing) - daily use, permissions, catch-up, invoices, calendar, backups, troubleshooting and running it on a small server so it works while your computer is off (`scripts/server-setup.sh`, `scripts/move-data.sh`).
+
 ## What it does
 
 | Area | In WhatsApp |

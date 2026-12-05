@@ -34,3 +34,5 @@ dist/
 .DS_Store
 .idea/
 .vscode/
+chief-data.tgz
+*.tgz

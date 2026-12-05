@@ -98,5 +98,5 @@ Every table with message-derived data is keyed by `chat_jid`, filtered through `
 * Read receipts are not available from the bridge, so "read but not answered" is reported as "no answer detected".
 * WhatsApp Business labels and catalog are not available through the multi-device API.
 * Project assignment from free text is a suggestion until confirmed.
-* PDF export of meeting preparation is not implemented (the page is sent as a WhatsApp message and as an .ics-style text file is not needed); listed as a follow-up.
+* PDF export of meeting preparation pages is a follow-up; the page is sent as a WhatsApp message.
 * All tests run on synthetic data. Nothing was run against the real account from the development environment.
