@@ -5,6 +5,7 @@ Kinds:
   quote        - a price-quote request                       (status waiting_on_me)
   commitment   - the owner promised something                (status open)
   client_wait  - the owner asked a client and waits for them (status waiting_on_client)
+  invoice      - an invoice the owner should issue           (status open)
   task         - anything else / created manually
 
 Rules:
@@ -39,7 +40,7 @@ HE_TO_STATUS = {v: k for k, v in STATUS_HE.items()}
 HE_TO_STATUS.update({"בוצע": "done", "בוצעה": "done", "טופל": "done", "סגור": "done", "הושלם": "done",
                      "לא רלוונטי": "dismissed", "בטל": "dismissed", "בירור": "needs_clarification"})
 KIND_HE = {"followup": "מחכה לתשובה", "quote": "הצעת מחיר", "commitment": "הבטחת", "client_wait": "מחכה ללקוח",
-           "task": "משימה"}
+           "task": "משימה", "invoice": "חשבונית להוצאה"}
 PRIORITY_RANK = {"urgent": 0, "high": 1, "normal": 2, "low": 3}
 PRIORITY_HE = {"urgent": "דחוף", "high": "גבוהה", "normal": "רגילה", "low": "נמוכה"}
 
@@ -71,6 +72,7 @@ class Task:
     closed_at: int | None
     snoozed_until: int | None
     updated_at: int
+    details: dict | None = None
 
     @property
     def is_open(self) -> bool:
@@ -92,7 +94,19 @@ def _row(r) -> Task:
         due_text=r["due_text"] or "", priority=r["priority"], confidence=r["confidence"], status=r["status"],
         origin=r["origin"], manual_lock=bool(r["manual_lock"]), resolution_hint=r["resolution_hint"] or "",
         closed_at=r["closed_at"], snoozed_until=r["snoozed_until"], updated_at=r["updated_at"],
+        details=_details(r),
     )
+
+
+def _details(r) -> dict:
+    try:
+        raw = r["details"]
+    except (IndexError, KeyError):
+        return {}
+    try:
+        return json.loads(raw) if raw else {}
+    except ValueError:
+        return {}
 
 
 class Tasks:
@@ -112,7 +126,7 @@ class Tasks:
                source_message_ids: list[str] | None = None, quote: str = "", due_at: int | None = None,
                due_text: str = "", priority: str = "normal", confidence: float = 0.5, status: str | None = None,
                origin: str = "auto", dedupe_key: str | None = None, waiting_since: int | None = None,
-               merge: bool = True) -> tuple[int, bool]:
+               merge: bool = True, details: dict | None = None) -> tuple[int, bool]:
         """Returns (task_id, created). Merges into an existing open item when
         appropriate instead of creating a duplicate."""
         if status is None:
@@ -124,7 +138,7 @@ class Tasks:
             row = self.db.one("SELECT id FROM tasks WHERE dedupe_key = ?", (dedupe_key,))
             if row:
                 return row[0], False
-        if merge and chat_jid and kind in ("followup", "quote", "client_wait", "commitment"):
+        if merge and chat_jid and kind in ("followup", "quote", "client_wait", "commitment", "invoice"):
             existing = self.db.one(
                 "SELECT * FROM tasks WHERE chat_jid = ? AND kind = ? AND status IN ('open','in_progress','waiting_on_me',"
                 "'waiting_on_client','needs_clarification') AND created_at >= ? ORDER BY id DESC LIMIT 1",
@@ -144,6 +158,8 @@ class Tasks:
                     (json.dumps(ids), new_prio if not t.manual_lock else t.priority, desc[-1500:],
                      quote or t.quote, due_at, due_text, ts, t.id),
                 )
+                if details:
+                    self.merge_details(t.id, details)
                 if dedupe_key:
                     # remember the key so the same message never creates a new item later
                     self.db.execute(
@@ -156,11 +172,12 @@ class Tasks:
         cur = self.db.execute(
             """INSERT INTO tasks(kind, title, description, person_name, person_jid, chat_jid, chat_name, client, project,
                    source_message_ids, quote, created_at, waiting_since, due_at, due_text, priority, confidence, status,
-                   origin, manual_lock, dedupe_key, updated_at)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                   origin, manual_lock, dedupe_key, updated_at, details)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (kind, title[:200], description[:1500], person_name, person_jid, chat_jid, chat_name, client, project,
              json.dumps(source_message_ids or []), quote[:500], ts, waiting_since or ts, due_at, due_text, priority,
-             confidence, status, origin, 1 if origin == "manual" else 0, dedupe_key, ts),
+             confidence, status, origin, 1 if origin == "manual" else 0, dedupe_key, ts,
+             json.dumps(details or {}, ensure_ascii=False)),
         )
         return cur.lastrowid, True
 
@@ -224,6 +241,7 @@ class Tasks:
             "due_soon": q("AND t.due_at IS NOT NULL AND t.due_at <= ?", (ts + 3 * 86400,)),
             "overdue": q("AND t.due_at IS NOT NULL AND t.due_at < ?", (ts,)),
             "waiting_client": q("AND t.kind = 'client_wait'"),
+            "invoices": q("AND t.kind = 'invoice'"),
             "all_open": q(""),
         }
 
@@ -259,6 +277,22 @@ class Tasks:
         params += [now_ts(), actor, task_id]
         self.db.execute(f"UPDATE tasks SET {', '.join(sets)} WHERE id = ?", params)
         return self.get(task_id)
+
+    def merge_details(self, task_id: int, new: dict) -> dict:
+        """Fill empty detail fields (never overwrite what is already known)."""
+        t = self.get(task_id)
+        if not t:
+            return {}
+        merged = dict(t.details or {})
+        changed = False
+        for k, v in (new or {}).items():
+            if v and not merged.get(k):
+                merged[k] = v
+                changed = True
+        if changed:
+            self.db.execute("UPDATE tasks SET details = ?, updated_at = ? WHERE id = ?",
+                            (json.dumps(merged, ensure_ascii=False), now_ts(), task_id))
+        return merged
 
     def snooze(self, task_id: int, until: int) -> Task | None:
         return self.update(task_id, snoozed_until=until)

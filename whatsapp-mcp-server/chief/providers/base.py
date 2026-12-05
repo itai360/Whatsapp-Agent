@@ -38,3 +38,11 @@ class WhatsAppDataProvider:
 
     def revoke(self, message_id: str) -> dict:
         raise NotImplementedError
+
+    def sync_directory(self) -> dict:
+        """Import joined groups and saved contacts as chat metadata (no messages)."""
+        raise NotImplementedError
+
+    def relink(self) -> dict:
+        """Unlink the device so a new QR pairing brings a fresh history sync."""
+        raise NotImplementedError

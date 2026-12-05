@@ -111,6 +111,8 @@ func (b *Bridge) Routes() *http.ServeMux {
 	mux.HandleFunc("POST /api/revoke", b.auth(b.handleRevoke))
 	mux.HandleFunc("POST /api/kill", b.auth(b.handleKill))
 	mux.HandleFunc("POST /api/resume", b.auth(b.handleResume))
+	mux.HandleFunc("POST /api/directory/sync", b.auth(b.handleDirectorySync))
+	mux.HandleFunc("POST /api/relink", b.auth(b.handleRelink))
 	return mux
 }
 

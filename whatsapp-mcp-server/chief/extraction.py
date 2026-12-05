@@ -20,6 +20,7 @@ import re
 from dataclasses import dataclass
 from zoneinfo import ZoneInfo
 
+from . import invoices as inv
 from .dates import parse_deadline, parse_when
 from .db import Database
 from .permissions import Permissions
@@ -36,7 +37,7 @@ ACK = re.compile(
 )
 REQUEST_WORDS = re.compile(
     r"(אפשר|תוכל|תוכלי|תוכלו|תשלח|תשלחי|תשלחו|תעביר|תעבירי|תחזור|תחזרי|תעדכן|תעדכני|תאשר|תאשרי|מתי|מה (?:עם|לגבי|קורה)|"
-    r"אשמח|צריכה?|צריכים|דחוף|בבקשה|נא\s|יש מצב|איפה|האם|מחכה|מחכים|תבדוק|תבדקי|can you|could you|would you|please|"
+    r"אשמח|צריך|צריכה|צריכים|דחוף|בבקשה|נא\s|יש מצב|איפה|האם|מחכה|מחכים|תבדוק|תבדקי|can you|could you|would you|please|"
     r"when will|when can|any update|let me know|need|waiting|asap|\?)",
     re.I,
 )
@@ -105,6 +106,7 @@ class ExtractStats:
 
 class Extractor:
     MAX_AGE_CREATE = 7 * 86400  # don't open follow-ups for old (history) messages
+    MAX_AGE_INVOICE = 30 * 86400  # invoice requests stay relevant longer (catch-up after a history import)
 
     def __init__(self, db: Database, store: Store, tasks: Tasks, perms: Permissions, tz: ZoneInfo):
         self.own_ids: set[str] = set()  # digits of the owner's own phone / LID, for "@mention" display
@@ -164,9 +166,19 @@ class Extractor:
             if t.waiting_since < m.ts and not is_ack(text):
                 if self.tasks.auto_resolve(t.id, m.id, f"{m.who} ענה/תה {to_local(m.ts, self.tz):%d/%m %H:%M}"):
                     st.resolved += 1
-        if now_ts() - m.ts > self.MAX_AGE_CREATE:
-            return
+        # details for an invoice that is already open in this chat (filled, never overwritten)
+        found = inv.parse_details(text)
+        if found:
+            for t in self.tasks.list(kinds=("invoice",), chat_jid=m.chat_jid, include_snoozed=True):
+                if m.ts >= t.waiting_since - 86400:
+                    self.tasks.merge_details(t.id, found)
+        age = now_ts() - m.ts
         if m.is_group and not (m.mentions_me or self._replies_to_me(m)):
+            return
+        if age <= self.MAX_AGE_INVOICE and inv.is_issue_request(text):
+            self._invoice(m, text, st, requested_by=m.sender_name or m.chat_name)
+            return
+        if age > self.MAX_AGE_CREATE:
             return
         if not is_request(text) and not (m.media_type == "document" and not m.is_group):
             return
@@ -195,6 +207,23 @@ class Extractor:
         else:
             st.merged += 1
 
+    def _invoice(self, m: Msg, text: str, st: ExtractStats, requested_by: str, promised: bool = False) -> None:
+        who = m.chat_name if (promised or not m.is_group) else requested_by
+        details = inv.parse_details(text, request=True)
+        # details written shortly before the request in the same chat ("על שם ... ח.פ ...")
+        for prev in self.store.messages(chat_jid=m.chat_jid, limit=8, until=m.ts):
+            if prev.id != m.id and not prev.is_from_me and m.ts - prev.ts <= 3 * 86400:
+                details = inv.merge_details(details, inv.parse_details(prev.content or ""))
+        title = f"להוציא חשבונית ל{who}" + (f" - {details['amount']}" if details.get("amount") else "")
+        tid, created = self.tasks.create(
+            title, "invoice", person_name=who, person_jid=m.chat_jid if not m.is_group else m.sender_jid,
+            chat_jid=m.chat_jid, chat_name=m.chat_name, source_message_ids=[m.id], quote=short(text, 300),
+            waiting_since=m.ts, priority=priority_of(text), confidence=0.7 if not promised else 0.65,
+            dedupe_key=f"invoice:{m.chat_jid}:{m.id}", details=details,
+        )
+        st.created += int(created)
+        st.merged += int(not created)
+
     def _replies_to_me(self, m: Msg) -> bool:
         if not m.quoted_id:
             return False
@@ -206,7 +235,10 @@ class Extractor:
         stamp = f"{local:%d/%m %H:%M}"
         deferral = bool(DEFER_WORDS.search(text)) and len(text) < 120
         fulfil = bool(m.media_type in ("document", "image", "video")) or bool(FULFIL_WORDS.search(text))
-        promise = bool(COMMIT_WORDS.search(text)) and not fulfil
+        invoice_done = bool(inv.OWNER_DONE.search(text)) or bool(
+            m.media_type == "document" and inv.INVOICE_FILE.search(m.filename or ""))
+        invoice_promise = bool(inv.OWNER_PROMISE.search(text)) and not invoice_done
+        promise = bool(COMMIT_WORDS.search(text)) and not fulfil and not invoice_promise
         due = (parse_deadline(text, local) or self._explicit_day(text, local)) if promise or deferral else None
         converted = False
         # 1) follow-ups in this chat that this message answers
@@ -229,6 +261,12 @@ class Extractor:
                 continue
             if self.tasks.auto_resolve(t.id, m.id, f"ענית ב-{stamp}"):
                 st.resolved += 1
+        # 2a) invoices issued / sent by this message
+        if invoice_done:
+            for t in self.tasks.list(kinds=("invoice",), chat_jid=m.chat_jid, include_snoozed=True):
+                if t.waiting_since <= m.ts and m.id not in t.source_message_ids:
+                    if self.tasks.auto_resolve(t.id, m.id, f"החשבונית נשלחה ב-{stamp}"):
+                        st.resolved += 1
         # 2) commitments fulfilled by this message
         if fulfil:
             for t in self.tasks.list(kinds=("commitment",), chat_jid=m.chat_jid, include_snoozed=True):
@@ -237,7 +275,12 @@ class Extractor:
                         st.resolved += 1
         if now_ts() - m.ts > self.MAX_AGE_CREATE:
             return
-        # 3) new commitment ("אשלח לך מחר את הקבצים")
+        # 3) the owner promised an invoice ("אוציא לך חשבונית מחר")
+        if invoice_promise:
+            if not self.tasks.list(kinds=("invoice",), chat_jid=m.chat_jid, include_snoozed=True):
+                self._invoice(m, text, st, requested_by=m.chat_name, promised=True)
+            return
+        # 3b) new commitment ("אשלח לך מחר את הקבצים")
         if converted:
             return
         if promise:

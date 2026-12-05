@@ -88,9 +88,11 @@ rule("details", r"^(?:תפרט|פרט|פרטים|details|הרחב|תרחיב|ל�
 rule("continue", r"^(?:תמשיך|המשך|continue|go on)$")
 rule("yes", r"^(?:כן|yes|y|אוקי|אוקיי|בטח|נכון|יאללה|סבבה|כן בבקשה)$")
 rule("no", r"^(?:לא|no|n|לא תודה)$")
+rule("multi_select", r"^(\d{1,2}(?:\s*[,،\s]\s*\d{1,2})+)$")
 rule("select", r"^(\d{1,2})$")
 rule("approve", r"^(?:אשר|אישור|מאשר|מאשרת|approve|ok)(?:\s+(?:שליחה|send))?\s*[:\-]?\s*(\d{4,8})$")
 rule("status", r"^(?:סטטוס|מצב|status|חיבור|מצב חיבור|בדיקה)$")
+rule("catchup", r"^(?:יישור קו|ישור קו|יישור|ייבוא צ'?אטים|ייבא צ'?אטים|טען (?:את )?כל הצ'?אטים|כל הצ'?אטים|catch ?up setup|import chats)$")
 rule("permissions", r"^(?:הרשאות|permissions|ניהול הרשאות|צ'?אטים חדשים|ממתינים להרשאה|chats)$")
 rule("settings", r"^(?:הגדרות|settings|העדפות)$")
 rule("elevate", r"^(?:התחבר|אימות|הזדהות|login|unlock|pin)$")
@@ -122,6 +124,8 @@ rule("memory_forget", r"^(?:שכח|תשכח|מחק זיכרון|forget)\s*(.*)$"
 rule("memory_remember", r"^(?:תזכור|זכור|תרשום לך|remember)\s+(?:ש|that\s+)?(.+)$")
 
 # --- tasks ----------------------------------------------------------------------------------
+rule("new_invoice", r"^(?:(?:תזכיר לי\s+)?(?:להוציא|להפיק|תוציא|הוסף)\s+)?(?:חשבונית|קבלה)\s+(?:ל|עבור|אל)\s*-?\s*(.+)$")
+rule("invoices", r"^(?:חשבוניות|חשבוניות להוצאה|הוצאת חשבוניות|להוציא חשבוניות|חשבוניות פתוחות|invoices)$")
 rule("new_task", r"^(?:משימה חדשה|הוסף משימה|תוסיף משימה|צור משימה|new task|add task|todo)\s*[:\-]?\s*(.+)$")
 rule("remind", r"^(?:תזכיר לי|תזכירי לי|תזכיר|הזכר לי|remind me)(?:\s+(.*))?$")
 rule("snooze", r"^(?:דחה|תדחה|דחי|snooze|postpone)\s*(.*)$")
@@ -165,6 +169,8 @@ def parse(text: str, agent_prefix: str = "") -> Intent:
         args: dict = {}
         if name == "select":
             args["n"] = int(groups[0])
+        elif name == "multi_select":
+            args["ns"] = list(dict.fromkeys(int(x) for x in re.findall(r"\d{1,2}", groups[0])))
         elif name == "approve":
             args["code"] = groups[0]
         elif name == "pin":
@@ -192,7 +198,7 @@ def parse(text: str, agent_prefix: str = "") -> Intent:
             args["on"] = groups[0] in ("הפעל", "אשר", "אפשר")
         elif name in ("perm_read_send", "perm_read", "perm_hide", "perm_never"):
             args["name"] = _strip_punct(groups[0])
-        elif name in ("memory_forget", "memory_remember", "new_task", "remind", "snooze", "edit", "documents",
+        elif name in ("memory_forget", "memory_remember", "new_task", "new_invoice", "remind", "snooze", "edit", "documents",
                       "summarize_chat", "search", "show_chat", "draft_reply", "send_file"):
             args["arg"] = (groups[0] or "").strip() if groups else ""
         elif name in ("task_done", "task_dismiss"):

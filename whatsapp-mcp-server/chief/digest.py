@@ -61,6 +61,7 @@ def daily(svc: "AgentService", short_mode: bool | None = None) -> tuple[str, lis
     waiting = take(svc.tasks.list(kinds=("followup",), limit=30))
     commitments = take(svc.tasks.list(kinds=("commitment",), limit=30))
     quotes = take(svc.tasks.list(kinds=("quote",), limit=30))
+    invoices = take(svc.tasks.list(kinds=("invoice",), limit=30))
     deadlines = take(svc.tasks.list(due_before=now_ts() + 7 * 86400, limit=30))
     client_wait = take(svc.tasks.list(kinds=("client_wait",), waiting_longer_than=2 * 86400, limit=30))
 
@@ -68,6 +69,14 @@ def daily(svc: "AgentService", short_mode: bool | None = None) -> tuple[str, lis
     _section(svc, "⏳ מחכים לך", waiting, items, lines, limit)
     _section(svc, "🤝 הבטחת", commitments, items, lines, limit)
     _section(svc, "💰 הצעות מחיר", quotes, items, lines, limit)
+    _section(svc, "🧾 חשבוניות להוצאה", invoices, items, lines, limit)
+    if getattr(svc, "calendar", None):
+        evs = svc.calendar.upcoming(days=2)
+        if evs:
+            lines += ["", f"*📆 היום ומחר ({len(evs)})*"]
+            for e in evs[:limit]:
+                lines.append(f"• {fmt_when(e['start_ts'], svc.tz)} - {short(e['title'], 60)}" +
+                             ("" if e["status"] == "added" else " _(עוד לא בלו\"ז)_"))
     if not short_mode:
         _section(svc, "📅 דדליינים השבוע", deadlines, items, lines, limit)
         _section(svc, "⌛ מחכה ללקוח (מעל יומיים)", client_wait, items, lines, limit)
@@ -119,6 +128,7 @@ def weekly(svc: "AgentService") -> tuple[str, list[MenuItem]]:
     _section(svc, "⏳ עדיין מחכים לך (מעל 3 ימים)", still, items, lines, PER_SECTION)
     commits = svc.tasks.list(kinds=("commitment",), limit=20)
     _section(svc, "🤝 הבטחות פתוחות", commits, items, lines, PER_SECTION)
+    _section(svc, "🧾 חשבוניות שעוד לא יצאו", svc.tasks.list(kinds=("invoice",), limit=20), items, lines, PER_SECTION)
     upcoming = svc.tasks.list(due_before=now_ts() + 7 * 86400, limit=20)
     upcoming = [t for t in upcoming if t.id not in {i.args.get("task_id") for i in items}]
     _section(svc, "📅 בשבוע הקרוב", upcoming, items, lines, PER_SECTION)

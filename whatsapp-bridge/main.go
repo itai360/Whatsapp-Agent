@@ -21,10 +21,12 @@ import (
 
 	"github.com/mdp/qrterminal"
 	"go.mau.fi/whatsmeow"
+	waStore "go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/store/sqlstore"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
 	waLog "go.mau.fi/whatsmeow/util/log"
+	"google.golang.org/protobuf/proto"
 )
 
 func (b *Bridge) handleEvent(evt interface{}) {
@@ -40,6 +42,15 @@ func (b *Bridge) handleEvent(evt interface{}) {
 		b.store.SetKV("last_connected_at", fmt.Sprint(time.Now().Unix()))
 		_ = b.store.AddEvent("connection", "", "", time.Now(), map[string]any{"state": "connected"})
 		b.log.Infof("Connected to WhatsApp")
+		go func() {
+			// let the initial app-state sync populate contacts first
+			time.Sleep(20 * time.Second)
+			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+			defer cancel()
+			if _, err := b.syncDirectory(ctx); err != nil {
+				b.log.Warnf("directory sync: %v", err)
+			}
+		}()
 	case *events.Disconnected:
 		b.store.SetKV("connection_state", "disconnected")
 		b.store.SetKV("last_disconnected_at", fmt.Sprint(time.Now().Unix()))
@@ -202,6 +213,13 @@ func main() {
 		logger.Infof("Session credentials are encrypted at rest (runtime copy in %s)", filepath.Dir(sessionPath))
 	} else {
 		logger.Warnf("SESSION ENCRYPTION DISABLED: WhatsApp credentials are stored in plaintext at %s", sessionPath)
+	}
+
+	if cfg.HistorySyncDays > 0 {
+		// Applies at pairing time: how much history WhatsApp sends to this
+		// linked device. Messages of chats that are not allowed are still dropped.
+		waStore.DeviceProps.RequireFullSync = proto.Bool(true)
+		waStore.DeviceProps.HistorySyncConfig.FullSyncDaysLimit = proto.Uint32(uint32(cfg.HistorySyncDays))
 	}
 
 	dbLog := waLog.Stdout("Database", getenv("LOG_LEVEL", "INFO"), true)

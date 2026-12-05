@@ -11,6 +11,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from .conversation import MenuItem
+from . import invoices as inv
 from .extraction import short
 from .tasks import KIND_HE, PRIORITY_HE, STATUS_HE, Task
 from .timeutil import HEB_WEEKDAYS, fmt_age, fmt_when, heb_weekday_index, local_now, now_ts, start_of_local_day
@@ -19,6 +20,7 @@ if TYPE_CHECKING:  # pragma: no cover
     from .service import AgentService
 
 PAGE = 5
+PERM_PAGE = 10
 SEP = "───────────"
 PRIO_ICON = {"urgent": " 🔥", "high": " ❗", "normal": "", "low": ""}
 
@@ -27,6 +29,8 @@ MAIN_MENU = [
     ("⏳ מי מחכה לי", "waiting"),
     ("✅ משימות והבטחות", "tasks"),
     ("📅 דדליינים ותזכורות", "deadlines"),
+    ("🧾 חשבוניות להוצאה", "invoices"),
+    ("📆 אירועים ללו\"ז", "events"),
     ("🔎 חיפוש ושאלות", "search_help"),
     ("📎 מסמכים וקבצים", "documents"),
     ("✍️ טיוטות ושליחה", "drafts"),
@@ -71,6 +75,9 @@ def dashboard(svc: "AgentService") -> tuple[str, list[MenuItem]]:
         f"💰 הצעות מחיר: *{c['quotes']}* · 👥 אזכורים בקבוצות: *{mentions}*",
         f"📎 קבצים חדשים היום: *{files_today}*",
     ]
+    ev = svc.calendar.count_suggested() if getattr(svc, "calendar", None) else 0
+    if c.get("invoices") or ev:
+        lines.append(f"🧾 חשבוניות להוצאה: *{c.get('invoices', 0)}* · 📆 אירועים להכנסה ללו\"ז: *{ev}*")
     pending = svc.approvals.pending()
     if pending:
         lines.append(f"✍️ טיוטה ממתינה לאישור ל{pending.recipient_name or pending.recipient_jid}")
@@ -96,8 +103,10 @@ def help_text() -> str:
         "• *מסמכים* / *שלח לי את* הצעת המחיר",
         "• *נסח תשובה לנועה* · *שלח לנועה: טקסט* (תמיד דורש *אשר שליחה <קוד>*)",
         "• *תזכיר לי מחר ב-10 לחזור לדניאל*",
+        "• *חשבוניות* · *חשבונית לדניאל 1200 ₪ על עיצוב אתר*",
+        "• *אירועים* · *תכניס ללו\"ז פגישה עם נועה מחר ב-10*",
         "• *סמן כבוצע 2* · *דחה למחר* · *אל תזכיר שוב*",
-        "• *הרשאות* · *אפשר גישה ל*... · *הסתר את*...",
+        "• *הרשאות* · *אפשר גישה ל*... · *הסתר את*... · *יישור קו* (ייבוא כל הצ'אטים)",
         "• *הגדרות* · *סיכום יומי ב-7:30* · *שעות שקט מ-22 עד 7* · *מצב קצר*",
         "• *עצור הכל* - ניתוק חירום",
         "ניווט: מספר לבחירה · *עוד* · *חזור* · *תפרט*",
@@ -117,10 +126,16 @@ def task_line(t: Task, svc: "AgentService", n: int | None = None) -> str:
         bits.append("בטיפול")
     meta = " · ".join(bits)
     title = t.title
+    if t.kind == "invoice":
+        d = t.details or {}
+        bits = [x for x in (d.get("amount"), d.get("for_what")) if x] + bits
+        if inv.missing(d):
+            bits.append("❓ חסרים פרטים")
+        meta = " · ".join(bits)
     if t.kind in ("followup", "quote") and who:
         title = who + (f" ({t.chat_name})" if t.chat_name and t.chat_name != who else "")
     line = f"{head}*{title}*" + (f" · {meta}" if meta else "") + PRIO_ICON.get(t.priority, "")
-    if t.quote and t.kind in ("followup", "quote", "commitment", "client_wait"):
+    if t.quote and t.kind in ("followup", "quote", "commitment", "client_wait", "invoice"):
         line += f"\n   \"{short(t.quote, 70)}\""
     return line
 
@@ -157,6 +172,9 @@ def task_detail(svc: "AgentService", t: Task) -> tuple[str, list[MenuItem]]:
         lines.append(f"📅 יעד: {fmt_when(t.due_at, svc.tz)}" + (f" (\"{t.due_text}\")" if t.due_text else ""))
     if t.client or t.project:
         lines.append("📁 " + " / ".join(x for x in (t.client, t.project) if x))
+    if t.kind == "invoice":
+        lines.append("🧾 *פרטים לחשבונית (רק מה שנכתב בצ'אט):*")
+        lines += inv.details_lines(t.details or {})
     if t.quote:
         lines.append(f"> {short(t.quote, 300)}")
     if t.description and t.description != t.quote:
@@ -165,7 +183,7 @@ def task_detail(svc: "AgentService", t: Task) -> tuple[str, list[MenuItem]]:
         lines.append(f"💡 {t.resolution_hint}")
     if t.origin != "manual":
         lines.append(f"_זוהה אוטומטית (ביטחון {int(t.confidence * 100)}%)_")
-    acts: list[tuple[str, str, dict]] = [("✅ טופל", "task_done", {})]
+    acts: list[tuple[str, str, dict]] = [("✅ הוצאתי את החשבונית" if t.kind == "invoice" else "✅ טופל", "task_done", {})]
     if t.chat_jid:
         acts.append(("✍️ נסח תשובה", "task_draft", {}))
     acts += [("⏰ תזכיר מחר", "task_remind", {"when": "מחר ב-9"}), ("⏰ תזכיר בעוד שעה", "task_remind", {"when": "בעוד שעה"})]
@@ -245,22 +263,28 @@ def settings_view(svc: "AgentService") -> tuple[str, list[MenuItem]]:
         "2. 🆕 צ'אטים ממתינים להרשאה",
         "3. 👁️ מה הסוכן קרא היום",
         "4. 💰 עלויות AI",
+        "5. 📥 יישור קו (ייבוא צ'אטים והיסטוריה)",
         "",
         "לשינוי כתוב למשל: *סיכום יומי ב-7:30* · *שעות שקט מ-22 עד 7* · *סיכום רק בימי חול* · *מצב קצר* · "
         "*שמור הודעות 90 יום* · *הפעל AI*",
     ]
     items = [MenuItem("הרשאות", "view", {"view": "permissions"}), MenuItem("ממתינים", "view", {"view": "new_chats"}),
-             MenuItem("מה נקרא", "view", {"view": "what_read"}), MenuItem("עלויות", "view", {"view": "usage"})]
+             MenuItem("מה נקרא", "view", {"view": "what_read"}), MenuItem("עלויות", "view", {"view": "usage"}),
+             MenuItem("יישור קו", "view", {"view": "catchup"})]
     return "\n".join(lines), items
 
 
 def permissions_view(svc: "AgentService", only_new: bool = False, offset: int = 0) -> tuple[str, list[MenuItem]]:
     from .permissions import LABELS_HE
 
-    rows = svc.perms.list_chats(only_new=only_new, limit=PAGE, offset=offset)
+    rows = svc.perms.list_chats(only_new=only_new, limit=PERM_PAGE + 1, offset=offset)
+    has_more = len(rows) > PERM_PAGE
+    rows = rows[:PERM_PAGE]
     title = "🆕 *צ'אטים ממתינים להרשאה*" if only_new else "🔐 *הרשאות צ'אטים*"
     if not rows:
-        return title + "\nאין צ'אטים להצגה.", []
+        return title + "\nאין צ'אטים להצגה." + ("" if offset else "\nלייבוא כל אנשי הקשר והקבוצות כתוב *יישור קו*."), []
+    if only_new and not offset:
+        title += f" ({svc.perms.count_new_chats()})"
     lines = [title]
     items = []
     for i, r in enumerate(rows, 1):
@@ -268,8 +292,37 @@ def permissions_view(svc: "AgentService", only_new: bool = False, offset: int = 
         state = LABELS_HE[r.policy] + ("" if r.explicit else " (ברירת מחדל)")
         lines.append(f"{i}. {kind} *{r.name}* - {state}")
         items.append(MenuItem(short(r.name, 24), "perm_chat", {"jid": r.jid}))
-    lines += [SEP, "השב מספר לשינוי הרשאה · *עוד* · *חזור*",
+    lines += [SEP, "השב מספר לשינוי הרשאה",
+              "✅ לאישור *קריאה* לכמה יחד: כתוב את המספרים, למשל *1 3 5*",
+              ("*עוד* לעמוד הבא · " if has_more else "") + "*חזור*",
               "_ברירת המחדל לצ'אט חדש: מוסתר. הרחבת גישה דורשת קוד PIN._"]
+    return "\n".join(lines), items
+
+
+def catchup_view(svc: "AgentService", sync: dict | None) -> tuple[str, list[MenuItem]]:
+    total = svc.db.scalar("SELECT COUNT(1) FROM chats", (), 0)
+    new = svc.perms.count_new_chats()
+    allowed = svc.db.scalar("SELECT COUNT(1) FROM chat_policy WHERE policy IN ('read_only','read_send')", (), 0)
+    lines = ["📥 *יישור קו*"]
+    if sync and sync.get("success"):
+        lines.append(f"ייבאתי מוואטסאפ {sync.get('contacts', 0)} אנשי קשר ו-{sync.get('groups', 0)} קבוצות (שמות בלבד, בלי הודעות).")
+    elif sync is not None:
+        lines.append("⚠️ לא הצלחתי לייבא כרגע את רשימת אנשי הקשר (וואטסאפ לא מחובר?). מציג את מה שכבר ידוע.")
+    lines += [
+        f"צ'אטים מוכרים: *{total}* · מאושרים לקריאה: *{allowed}* · ממתינים להחלטה: *{new}*",
+        "",
+        "*שלב 1* - בחר אילו צ'אטים לאשר (אפשר כמה יחד: *1 3 5*).",
+        "*שלב 2* - ייבוא היסטוריה: אחרי שאישרת, אנתק ואחבר מחדש את המכשיר המקושר, "
+        "ווואטסאפ ישלח שוב את ההיסטוריה - והפעם היא תישמר לצ'אטים שאישרת.",
+        "",
+        "1. 🆕 בחירת צ'אטים לאישור",
+        "2. 📥 ייבוא היסטוריה לצ'אטים שאישרת",
+        "3. 🔐 כל ההרשאות",
+        "0. חזור",
+    ]
+    items = [MenuItem("בחירת צ'אטים", "view", {"view": "new_chats"}),
+             MenuItem("ייבוא היסטוריה", "relink", {}),
+             MenuItem("כל ההרשאות", "view", {"view": "permissions"})]
     return "\n".join(lines), items
 
 

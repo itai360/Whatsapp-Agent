@@ -82,6 +82,12 @@ class Notifier:
             if t and t.is_open and t.waiting_since >= armed - ARM_GRACE:
                 self.add("urgent", f"🔔 *דחוף מ{t.person_name or t.chat_name}*\n\"{short(t.quote, 160)}\"",
                          f"urgent:{t.id}", task_id=t.id, chat_jid=t.chat_jid, urgent=True)
+        for t in self.tasks.list(kinds=("invoice",), limit=20):
+            if t.waiting_since >= armed - ARM_GRACE and now_ts() - t.waiting_since <= WAITING_NUDGE_MAX_AGE:
+                amount = (t.details or {}).get("amount")
+                self.add("invoice", f"🧾 *{t.person_name or t.chat_name}* צריך/ה חשבונית" + (f" ({amount})" if amount else "") +
+                         f"\n\"{short(t.quote, 140)}\"\nכתוב *חשבוניות* לפרטים.",
+                         f"invoice:{t.id}", task_id=t.id, chat_jid=t.chat_jid)
         hours = int(self.settings.get("notify_waiting_hours") or 0)
         if hours:
             for t in self.tasks.list(kinds=("followup", "quote"), waiting_longer_than=hours * 3600, limit=20):

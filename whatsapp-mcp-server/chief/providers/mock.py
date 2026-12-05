@@ -116,3 +116,11 @@ class MockProvider(WhatsAppDataProvider):
 
     def revoke(self, message_id: str) -> dict:
         return {"success": True}
+
+    def sync_directory(self) -> dict:
+        self.directory_syncs = getattr(self, "directory_syncs", 0) + 1
+        return {"success": True, "groups": 0, "contacts": 0}
+
+    def relink(self) -> dict:
+        self.relinked = True
+        return {"success": True}

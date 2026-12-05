@@ -90,3 +90,12 @@ class BridgeProvider(WhatsAppDataProvider):
 
     def revoke(self, message_id: str) -> dict:
         return self._post("/api/revoke", {"message_id": message_id})
+
+    def sync_directory(self) -> dict:
+        try:
+            return self._post("/api/directory/sync", {}, timeout=70)
+        except ProviderError as e:
+            return {"success": False, "message": str(e)}
+
+    def relink(self) -> dict:
+        return self._post("/api/relink", {"confirm": "RELINK"})

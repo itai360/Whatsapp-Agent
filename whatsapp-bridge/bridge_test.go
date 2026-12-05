@@ -445,3 +445,43 @@ func TestConfigRejectsUnsafeSettings(t *testing.T) {
 		t.Fatalf("valid config rejected: %v", err)
 	}
 }
+
+func TestChatMetaKeepsNamesAndPolicy(t *testing.T) {
+	b := newTestBridge(t)
+	// a contact with no messages appears as metadata only, hidden by default
+	if _, err := b.store.StoreChatMeta(clientJID.String(), "Noa Cohen", false); err != nil {
+		t.Fatal(err)
+	}
+	if n := count(t, b, "SELECT COUNT(1) FROM chats WHERE jid = ? AND name = 'Noa Cohen' AND last_ts IS NULL", clientJID.String()); n != 1 {
+		t.Fatalf("meta row not stored: %d", n)
+	}
+	if p := b.policies.Get(clientJID.String()); p != PolicyHidden {
+		t.Fatalf("policy %s", p)
+	}
+	// a known name is never overwritten by the directory, a raw number is
+	_, _ = b.store.StoreChatMeta(clientJID.String(), "Other", false)
+	if n := count(t, b, "SELECT COUNT(1) FROM chats WHERE jid = ? AND name = 'Noa Cohen'", clientJID.String()); n != 1 {
+		t.Fatal("name overwritten")
+	}
+	_ = b.store.StoreChat(familyGroup.String(), familyGroup.User, time.Now(), true)
+	_, _ = b.store.StoreChatMeta(familyGroup.String(), "Family", true)
+	if n := count(t, b, "SELECT COUNT(1) FROM chats WHERE jid = ? AND name = 'Family' AND last_ts > 0", familyGroup.String()); n != 1 {
+		t.Fatal("raw-number name not replaced or last_ts lost")
+	}
+	if n := count(t, b, "SELECT COUNT(1) FROM messages"); n != 0 {
+		t.Fatal("directory sync must not store messages")
+	}
+}
+
+func TestRelinkAndDirectoryNeedAuthAndConfirmation(t *testing.T) {
+	b := newTestBridge(t)
+	if rr := doReq(b, "POST", "/api/relink", "", map[string]any{"confirm": "RELINK"}); rr.Code != 401 {
+		t.Fatalf("relink without token: %d", rr.Code)
+	}
+	if rr := doReq(b, "POST", "/api/relink", testToken, map[string]any{"confirm": "yes"}); rr.Code != 400 {
+		t.Fatalf("relink without confirmation: %d", rr.Code)
+	}
+	if rr := doReq(b, "POST", "/api/directory/sync", "", nil); rr.Code != 401 {
+		t.Fatalf("directory without token: %d", rr.Code)
+	}
+}

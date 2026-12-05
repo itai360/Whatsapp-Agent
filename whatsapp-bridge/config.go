@@ -41,6 +41,7 @@ type Config struct {
 	MaxMediaBytes       int64
 	AssistantSendPerMin int
 	ApprovedSendPerHour int
+	HistorySyncDays     int // days of history WhatsApp sends when this device is linked (0 = WhatsApp default)
 }
 
 const productionAckValue = "I_UNDERSTAND_THE_UNOFFICIAL_API_RISK"
@@ -104,6 +105,10 @@ func LoadConfig() (*Config, error) {
 		AssistantSendPerMin: atoiDefault("ASSISTANT_SEND_PER_MIN", 30),
 		ApprovedSendPerHour: atoiDefault("APPROVED_SEND_PER_HOUR", 20),
 		SnapshotEvery:       time.Duration(atoiDefault("SESSION_SNAPSHOT_SECONDS", 60)) * time.Second,
+		HistorySyncDays:     atoiDefault("HISTORY_SYNC_DAYS", 90),
+	}
+	if c.HistorySyncDays < 0 || c.HistorySyncDays > 3650 {
+		return nil, fmt.Errorf("HISTORY_SYNC_DAYS must be between 0 and 3650 (got %d)", c.HistorySyncDays)
 	}
 	c.MediaDir = getenv("MEDIA_DIR", filepath.Join(c.StoreDir, "media"))
 	c.RuntimeDir = getenv("SESSION_RUNTIME_DIR", "")

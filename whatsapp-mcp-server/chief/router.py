@@ -173,13 +173,18 @@ class Router:
             return add(Reply("✏️ כתוב את הנוסח החדש:"))
         if n == "select":
             return self._select(a["n"], a.get("menu_id"), st, inb, res)
+        if n == "multi_select":
+            return self._multi_select(a["ns"], st, res)
+        if n == "catchup":
+            return self.show(st, {"view": "catchup", "sync": True}, res)
         if n == "back":
             return self._back(st, res)
         if n == "more":
             spec = dict(st.last_list or {})
             if not spec:
                 return add(Reply("אין רשימה להמשיך. כתוב *תפריט*."))
-            spec["offset"] = int(spec.get("offset", 0)) + PAGE
+            step = views.PERM_PAGE if spec.get("view") in ("permissions", "new_chats") else PAGE
+            spec["offset"] = int(spec.get("offset", 0)) + step
             return self.show(st, spec, res)
         if n == "details":
             if st.continuation:
@@ -197,7 +202,7 @@ class Router:
             return self._confirm(st, res, False)
 
         # ---- views ---------------------------------------------------------------------------
-        simple_views = {"digest_today": "digest", "weekly": "weekly", "quotes": "quotes", "commitments": "commitments",
+        simple_views = {"invoices": "invoices", "digest_today": "digest", "weekly": "weekly", "quotes": "quotes", "commitments": "commitments",
                         "client_wait": "client_wait", "deadlines": "deadlines", "groups": "groups", "settings": "settings",
                         "permissions": "permissions", "what_read": "what_read", "usage": "usage", "status": "status",
                         "memory_show": "memory", "audit": "audit", "activity": "activity"}
@@ -253,6 +258,8 @@ class Router:
                                       chat_jid=st.focus_chat if st.focus_type == "chat" else "")
             st.set_focus("task", tid, short(title, 40))
             return add(Reply(f"✅ נוספה משימה #{tid}: *{title}*" + (f"\n📅 יעד: {fmt_when(int(due.dt.timestamp()), svc.tz)}" if due else "")))
+        if n == "new_invoice":
+            return self._new_invoice(a["arg"], st, res)
         if n == "remind":
             return self._remind(a.get("arg", ""), st, res)
         if n == "snooze":
@@ -328,7 +335,7 @@ class Router:
         if not st.menu_stack or st.menu_stack[-1] != k:
             st.menu_stack.append(k)
         st.menu_stack = st.menu_stack[-10:]
-        if spec.get("view") in ("waiting", "tasks", "commitments", "quotes", "client_wait", "deadlines", "permissions",
+        if spec.get("view") in ("waiting", "tasks", "commitments", "quotes", "client_wait", "deadlines", "invoices", "permissions",
                                 "new_chats", "search", "documents"):
             st.last_list = spec
         res.replies.append(r)
@@ -348,7 +355,7 @@ class Router:
         if v == "weekly":
             text, items = digest.weekly(svc)
             return Reply(text, items, spec, kind="digest")
-        if v in ("waiting", "tasks", "commitments", "quotes", "client_wait", "deadlines"):
+        if v in ("waiting", "tasks", "commitments", "quotes", "client_wait", "deadlines", "invoices"):
             kw: dict = {}
             title = ""
             if v == "waiting":
@@ -358,7 +365,7 @@ class Router:
                     kw["waiting_longer_than"] = int(days) * 86400
                 title = "⏳ *מחכים לך" + (f" יותר מ-{fmt_age(int(days) * 86400)}" if days else "") + "*"
             elif v == "tasks":
-                kw["kinds"] = ("task", "commitment", "followup", "quote")
+                kw["kinds"] = ("task", "commitment", "followup", "quote", "invoice")
                 title = "✅ *משימות*"
                 if spec.get("urgent"):
                     kw["min_priority"] = "high"
@@ -381,6 +388,9 @@ class Router:
             elif v == "deadlines":
                 kw["due_before"] = now_ts() + 14 * 86400
                 title = "📅 *דדליינים (14 יום)*"
+            elif v == "invoices":
+                kw["kinds"] = ("invoice",)
+                title = "🧾 *חשבוניות להוצאה*"
             all_t = svc.tasks.list(limit=500, **kw)
             page = all_t[off:off + PAGE]
             text, items = views.task_list(svc, title, page, total=len(all_t), offset=off)
@@ -390,6 +400,10 @@ class Router:
                     text += "\n\n⏰ *תזכורות קרובות*\n" + "\n".join(f"• {fmt_when(r['due_at'], svc.tz)} - {short(r['text'], 50)}" for r in rem)
             if v == "waiting" and not all_t:
                 text = title + "\nאף אחד לא מחכה לך כרגע 🎉"
+            if v == "invoices":
+                if not all_t:
+                    text = title + "\nאין חשבוניות שמחכות להוצאה 🎉"
+                text += "\n_אני מזהה בקשות לחשבונית בצ'אטים המורשים. להוספה ידנית: *חשבונית לדניאל 1200 ₪ על עיצוב אתר*_"
             return Reply(text, items, spec)
         if v == "task":
             t = svc.tasks.get(int(spec["task_id"]))
@@ -416,6 +430,16 @@ class Router:
         if v == "perm_chat":
             text, items = views.perm_chat_view(svc, spec["jid"])
             return Reply(text, items, spec)
+        if v == "catchup":
+            sync = None
+            if spec.get("sync"):
+                try:
+                    sync = svc.provider.sync_directory()
+                except Exception as e:  # noqa: BLE001
+                    sync = {"success": False, "message": str(e)}
+                svc.audit.log("owner", "directory.sync", "", {k: sync.get(k) for k in ("success", "groups", "contacts")})
+            text, items = views.catchup_view(svc, sync)
+            return Reply(text, items, {"view": "catchup"})
         if v == "drafts":
             d = svc.approvals.pending()
             if not d:
@@ -502,6 +526,45 @@ class Router:
             return
         self.run_item(item, st, res)
 
+    def _new_invoice(self, arg: str, st: ConvState, res: Result) -> None:
+        from . import invoices as inv
+
+        svc = self.svc
+        details = inv.parse_details(arg, request=True)
+        # "לדניאל 1200 ₪ על עיצוב" -> the name is the text before the first digit / "על" / "עבור"
+        name = re.split(r"\s+(?:על|עבור|בגין|-)\s+|\s*₪|\s+\d", arg, maxsplit=1)[0].strip(" ,:-")
+        chat = None
+        rows = [r for r in svc.perms.find_chats(name, limit=3) if svc.perms.is_readable(r.jid)] if name else []
+        if len(rows) == 1:
+            chat = rows[0]
+        who = chat.name if chat else name or "לקוח"
+        title = f"להוציא חשבונית ל{who}" + (f" - {details['amount']}" if details.get("amount") else "")
+        tid, _ = svc.tasks.create(title, "invoice", origin="manual", confidence=1.0, person_name=who,
+                                  chat_jid=chat.jid if chat else "", chat_name=chat.name if chat else "",
+                                  quote=arg, details=details)
+        st.set_focus("task", tid, short(title, 40), chat.jid if chat else "")
+        lines = [f"🧾 נוספה חשבונית להוצאה: *{who}*"] + inv.details_lines(details)
+        lines.append("אזכיר בסיכום היומי עד שתסמן *הוצאתי*. (*סמן כבוצע*)")
+        res.replies.append(Reply("\n".join(lines)))
+
+    def _multi_select(self, ns: list[int], st: ConvState, res: Result) -> None:
+        svc = self.svc
+        menu = svc.conv.latest_menu()
+        if menu is None or menu.expired:
+            return res.replies.append(Reply("⌛ אין רשימה פתוחה. כתוב *הרשאות* או *יישור קו*."))
+        items = [menu.item(n) for n in ns]
+        if any(i is None for i in items):
+            bad = [n for n, i in zip(ns, items) if i is None]
+            return res.replies.append(Reply(f"אין אפשרות {', '.join(map(str, bad))} ברשימה האחרונה."))
+        if not all(i.action == "perm_chat" for i in items):
+            return res.replies.append(Reply("בחירה של כמה מספרים יחד עובדת ברשימת ההרשאות. כאן בחר מספר אחד."))
+        jids = [i.args["jid"] for i in items]
+        names = [i.label for i in items]
+        then = {"op": "perm_bulk", "jids": jids, "policy": "read_only"}
+        if not any(svc.perms.is_widening(j, "read_only") for j in jids):
+            return self._do_elevated(then, st, res)
+        return self._require_pin(st, res, then, "🔐 אישור *קריאה בלבד* ל:\n" + "\n".join(f"• {x}" for x in names))
+
     def run_item(self, item: MenuItem, st: ConvState, res: Result) -> None:
         svc = self.svc
         a = item.args
@@ -540,6 +603,16 @@ class Router:
             return self.show(st, {"view": "perm_chat", "jid": a["jid"]}, res)
         if act == "perm_set":
             return self._perm_set(a["jid"], a["policy"], st, res)
+        if act == "relink":
+            allowed = svc.db.scalar("SELECT COUNT(1) FROM chat_policy WHERE policy IN ('read_only','read_send')", (), 0)
+            if not allowed:
+                return res.replies.append(Reply("עדיין לא אישרת אף צ'אט לקריאה - אין מה לייבא. בחר קודם צ'אטים (שלב 1)."))
+            return self._require_pin(st, res, {"op": "relink"},
+                                     f"📥 *ייבוא היסטוריה ל-{allowed} צ'אטים מאושרים*\n"
+                                     "מה יקרה: אנתק את המכשיר המקושר, ובמחשב יופיע QR חדש. סורקים אותו "
+                                     "(וואטסאפ ← מכשירים מקושרים ← קישור מכשיר), ווואטסאפ שולח שוב את ההיסטוריה.\n"
+                                     "ההודעות שכבר נשמרו נשארות. צ'אטים מוסתרים - ההיסטוריה שלהם לא נשמרת.\n"
+                                     "עד הסריקה לא אוכל לענות לך כאן.")
         if act == "draft_reissue":
             d = svc.approvals.pending()
             if not d:
@@ -805,6 +878,23 @@ class Router:
         if op == "perm":
             name = next((r.name for r in svc.perms.list_chats(query=then["jid"], limit=3) if r.jid == then["jid"]), then["jid"])
             return self._apply_perm(then["jid"], then["policy"], name, res)
+        if op == "perm_bulk":
+            done = []
+            for jid in then["jids"]:
+                name = next((r.name for r in svc.perms.list_chats(query=jid, limit=3) if r.jid == jid), jid)
+                if svc.perms.get(jid) not in ("read_only", "read_send"):  # never narrow read_send
+                    svc.perms.set(jid, then["policy"])
+                done.append(name)
+            return res.replies.append(Reply(
+                f"✅ אושרו ל*{LABELS_HE[then['policy']]}* ({len(done)}):\n" + "\n".join(f"• {x}" for x in done) +
+                "\n\nמעכשיו אקרא הודעות חדשות מהם. להיסטוריה ישנה: *יישור קו* ← ייבוא היסטוריה."))
+        if op == "relink":
+            svc.audit.log("owner", "device.relink")
+            res.after.append(svc.provider.relink)
+            return res.replies.append(Reply(
+                "📥 מנתק עכשיו את המכשיר המקושר.\n"
+                "במחשב הרץ: `docker compose logs -f bridge` וסרוק את ה-QR החדש.\n"
+                "אחרי הסריקה וואטסאפ ישלח את ההיסטוריה (זה יכול לקחת כמה דקות). כשאחזור - כתוב *דשבורד*."))
         if op == "ai_on":
             svc.settings.set("ai_consent", True)
             svc.settings.set("ai_consent_at", now_ts())
