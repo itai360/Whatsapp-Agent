@@ -13,7 +13,7 @@ class WhatsAppDataProvider:
     def status(self) -> dict:
         raise NotImplementedError
 
-    def send_assistant(self, text: str, media: dict | None = None) -> dict:
+    def send_assistant(self, text: str, media: dict | None = None, attachment: dict | None = None) -> dict:
         """Send to the owner's own chat (self-chat channel only)."""
         raise NotImplementedError
 

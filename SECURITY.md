@@ -37,6 +37,8 @@ The bridge accepts only `kind=assistant` (to the owner's own chat) or `kind=appr
 
 The code never enters AI context or MCP output; it is redacted from stored conversation turns. A timeout is reported as "unknown", never as "sent". Rate limits: `ASSISTANT_SEND_PER_MIN` (30), `APPROVED_SEND_PER_HOUR` (20). No automatic replies are ever sent to contacts, and contacts get no indication that an AI is involved because nothing reaches them unless the owner approves a specific text.
 
+Generated attachments: the only file the agent itself can create and send is a calendar `.ics` (Apple Calendar). The bridge accepts an inline `attachment` only with `kind=assistant` (the owner's own chat, never a contact, even with an approval), only `text/calendar`, at most 64 KB, a plain `*.ics` file name and content starting with `BEGIN:VCALENDAR`. Calendar suggestions never write to a calendar: Google gets a pre-filled link the owner saves, Apple gets the file. No calendar credentials are stored.
+
 Removed from upstream: the MCP tools `send_message`, `send_file`, `send_audio_message` and the `media_path` send option (arbitrary file read, upstream issue #241).
 
 ### Prompt-injection defence

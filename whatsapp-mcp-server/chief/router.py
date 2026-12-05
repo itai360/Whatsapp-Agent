@@ -50,6 +50,7 @@ class Reply:
     view: dict | None = None
     media: dict | None = None
     kind: str = "reply"
+    attachment: dict | None = None  # {"filename", "mime", "data": bytes}
 
 
 @dataclass
@@ -202,7 +203,7 @@ class Router:
             return self._confirm(st, res, False)
 
         # ---- views ---------------------------------------------------------------------------
-        simple_views = {"invoices": "invoices", "digest_today": "digest", "weekly": "weekly", "quotes": "quotes", "commitments": "commitments",
+        simple_views = {"events": "events", "invoices": "invoices", "digest_today": "digest", "weekly": "weekly", "quotes": "quotes", "commitments": "commitments",
                         "client_wait": "client_wait", "deadlines": "deadlines", "groups": "groups", "settings": "settings",
                         "permissions": "permissions", "what_read": "what_read", "usage": "usage", "status": "status",
                         "memory_show": "memory", "audit": "audit", "activity": "activity"}
@@ -260,6 +261,8 @@ class Router:
             return add(Reply(f"✅ נוספה משימה #{tid}: *{title}*" + (f"\n📅 יעד: {fmt_when(int(due.dt.timestamp()), svc.tz)}" if due else "")))
         if n == "new_invoice":
             return self._new_invoice(a["arg"], st, res)
+        if n == "new_event":
+            return self._new_event(a["arg"], st, res)
         if n == "remind":
             return self._remind(a.get("arg", ""), st, res)
         if n == "snooze":
@@ -336,7 +339,7 @@ class Router:
             st.menu_stack.append(k)
         st.menu_stack = st.menu_stack[-10:]
         if spec.get("view") in ("waiting", "tasks", "commitments", "quotes", "client_wait", "deadlines", "invoices", "permissions",
-                                "new_chats", "search", "documents"):
+                                "new_chats", "search", "documents", "events"):
             st.last_list = spec
         res.replies.append(r)
 
@@ -404,6 +407,15 @@ class Router:
                 if not all_t:
                     text = title + "\nאין חשבוניות שמחכות להוצאה 🎉"
                 text += "\n_אני מזהה בקשות לחשבונית בצ'אטים המורשים. להוספה ידנית: *חשבונית לדניאל 1200 ₪ על עיצוב אתר*_"
+            return Reply(text, items, spec)
+        if v == "events":
+            text, items = views.events_view(svc, offset=off, page=PAGE)
+            return Reply(text, items, spec)
+        if v == "event":
+            e = svc.calendar.get(int(spec["event_id"]))
+            if not e:
+                return Reply("האירוע כבר לא קיים (ייתכן שהצ'אט הוסתר).")
+            text, items = views.event_detail(svc, e)
             return Reply(text, items, spec)
         if v == "task":
             t = svc.tasks.get(int(spec["task_id"]))
@@ -547,6 +559,52 @@ class Router:
         lines.append("אזכיר בסיכום היומי עד שתסמן *הוצאתי*. (*סמן כבוצע*)")
         res.replies.append(Reply("\n".join(lines)))
 
+    def _new_event(self, arg: str, st: ConvState, res: Result) -> None:
+        """"תכניס ללו\"ז פגישה עם דניאל מחר ב-10" - a manual calendar item (time must be explicit)."""
+        from .calendar_events import DEFAULT_MINUTES
+
+        svc = self.svc
+        w = parse_when(arg, local_now(svc.tz), default_hour=9)
+        if not w:
+            return res.replies.append(Reply("מתי? כתוב עם יום ושעה, למשל: *תכניס ללו\"ז פגישה עם דניאל מחר ב-10*"))
+        title = arg.replace(w.text, " ") if w.text and w.text != "time" else arg
+        title = re.sub(r"(?:^|\s)(?:ב-?|בשעה\s*)\d{1,2}(?::\d{2})?(?=\s|$)", " ", title)
+        title = re.sub(r"\s+", " ", title).strip(" ,.-:") or "אירוע"
+        chat = None
+        m = re.search(r"עם\s+(\S+(?:\s+\S+)?)", title)
+        if m:
+            rows = [r for r in svc.perms.find_chats(m.group(1).split()[0], limit=3) if svc.perms.is_readable(r.jid)]
+            if len(rows) == 1:
+                chat = rows[0]
+        start = int(w.dt.timestamp())
+        eid, _ = svc.calendar.suggest(title, start, all_day=not w.has_time, origin="manual", quote="",
+                                      chat_jid=chat.jid if chat else "", chat_name=chat.name if chat else "",
+                                      person_name=chat.name if chat else "",
+                                      end_ts=start + (86400 if not w.has_time else DEFAULT_MINUTES * 60))
+        res.replies.append(Reply("📆 נוסף לרשימת האירועים:"))
+        self.show(st, {"view": "event", "event_id": eid}, res)
+
+    def _event_action(self, act: str, event_id: int, res: Result) -> None:
+        svc = self.svc
+        e = svc.calendar.get(event_id)
+        if not e:
+            return res.replies.append(Reply("האירוע כבר לא קיים."))
+        if act == "event_google":
+            acct = " (בחשבון הגוגל שהוגדר)" if svc.calendar.google_account else ""
+            return res.replies.append(Reply(
+                f"🟦 *יומן גוגל*{acct}\nלוחצים על הקישור, בודקים את הפרטים ולוחצים *שמירה*:\n{svc.calendar.google_link(e)}\n\n"
+                "אחרי השמירה: *אירועים* ← האירוע ← ✅ כדי שלא אזכיר שוב."))
+        if act == "event_ics":
+            data = svc.calendar.ics(e).encode("utf-8")
+            return res.replies.append(Reply(
+                "🍎 *יומן אפל* - פותחים את הקובץ המצורף ← *הוסף ללוח השנה*.",
+                attachment={"filename": svc.calendar.ics_filename(e), "mime": "text/calendar", "data": data}))
+        status = "added" if act == "event_added" else "dismissed"
+        svc.calendar.set_status(event_id, status)
+        msg = (f"✅ \"{short(e['title'], 50)}\" מסומן כנמצא בלו\"ז." if status == "added"
+               else f"🗑 \"{short(e['title'], 50)}\" הוסר מהרשימה.")
+        res.replies.append(Reply(msg))
+
     def _multi_select(self, ns: list[int], st: ConvState, res: Result) -> None:
         svc = self.svc
         menu = svc.conv.latest_menu()
@@ -603,6 +661,10 @@ class Router:
             return self.show(st, {"view": "perm_chat", "jid": a["jid"]}, res)
         if act == "perm_set":
             return self._perm_set(a["jid"], a["policy"], st, res)
+        if act == "event":
+            return self.show(st, {"view": "event", "event_id": a["event_id"]}, res)
+        if act in ("event_google", "event_ics", "event_added", "event_dismiss"):
+            return self._event_action(act, a["event_id"], res)
         if act == "relink":
             allowed = svc.db.scalar("SELECT COUNT(1) FROM chat_policy WHERE policy IN ('read_only','read_send')", (), 0)
             if not allowed:

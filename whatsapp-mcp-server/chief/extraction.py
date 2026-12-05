@@ -20,6 +20,7 @@ import re
 from dataclasses import dataclass
 from zoneinfo import ZoneInfo
 
+from . import calendar_events as cal
 from . import invoices as inv
 from .dates import parse_deadline, parse_when
 from .db import Database
@@ -115,6 +116,7 @@ class Extractor:
         self.tasks = tasks
         self.perms = perms
         self.tz = tz
+        self.calendar = None  # set by the agent service (calendar_events.Calendar)
 
     def run(self, batch: int = 300) -> ExtractStats:
         st = ExtractStats(new_urgent=[])
@@ -144,10 +146,33 @@ class Extractor:
     # -- per message ------------------------------------------------------------------
     def process(self, m: Msg, st: ExtractStats) -> None:
         text = self._text(m)
+        if self.calendar is not None and text:
+            self._event(m, text, st)
         if m.is_from_me:
             self._outgoing(m, text, st)
         else:
             self._incoming(m, text, st)
+
+    def _event(self, m: Msg, text: str, st: ExtractStats) -> None:
+        """A meeting / event with an explicit time -> a calendar suggestion (never added by itself)."""
+        if now_ts() - m.ts > cal.MAX_MSG_AGE:
+            return
+        if m.is_group and not (m.is_from_me or m.mentions_me or self._replies_to_me(m)):
+            return
+        if m.is_group and "@" in text:
+            text = humanize_mentions(text, self.own_ids, self.store.contact_name)
+        ev = cal.detect(text, to_local(m.ts, self.tz))
+        if not ev:
+            return
+        start = int(ev["start"].timestamp())
+        if start <= now_ts() or start - now_ts() > cal.MAX_AHEAD:
+            return
+        who = m.chat_name if (m.is_from_me or not m.is_group) else (m.sender_name or m.chat_name)
+        title = f"{ev['kind']} עם {who}" if not m.is_group else f"{ev['kind']} - {m.chat_name}"
+        _, created = self.calendar.suggest(
+            title, start, all_day=ev["all_day"], chat_jid=m.chat_jid, chat_name=m.chat_name, person_name=who,
+            location=ev["location"], quote=short(text, 300), source_message_id=m.id)
+        st.created += int(created)
 
     def _text(self, m: Msg) -> str:
         t = m.content or ""

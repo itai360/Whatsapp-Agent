@@ -41,6 +41,7 @@ class Config:
     db_path: Path
     media_dir: Path
     timezone: str = "Asia/Jerusalem"
+    google_calendar_account: str = ""  # local only: which Google account calendar links open in
 
     data_provider: str = "bridge"  # bridge | mock
     bridge_url: str = "http://127.0.0.1:8080"
@@ -92,6 +93,7 @@ def load_config(**overrides) -> Config:
         db_path=Path(_env("DB_PATH", str(store_dir / "messages.db"))).resolve(),
         media_dir=Path(_env("MEDIA_DIR", str(store_dir / "media"))).resolve(),
         timezone=_env("TIMEZONE", "Asia/Jerusalem"),
+        google_calendar_account=_env("GOOGLE_CALENDAR_ACCOUNT").strip(),
         data_provider=_env("DATA_PROVIDER", "bridge"),
         bridge_url=_env("BRIDGE_URL", "http://127.0.0.1:8080").rstrip("/"),
         bridge_token=_secret("BRIDGE_API_TOKEN"),

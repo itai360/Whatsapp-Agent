@@ -5,6 +5,7 @@ localhost / the internal docker network only and needs a bearer token."""
 
 from __future__ import annotations
 
+import base64
 import logging
 
 import httpx
@@ -45,10 +46,14 @@ class BridgeProvider(WhatsAppDataProvider):
         except (httpx.HTTPError, ValueError) as e:
             return {"connected": False, "connection_state": "bridge_unreachable", "error": str(e)}
 
-    def send_assistant(self, text: str, media: dict | None = None) -> dict:
+    def send_assistant(self, text: str, media: dict | None = None, attachment: dict | None = None) -> dict:
         body = {"recipient": "assistant", "message": text, "kind": "assistant"}
         if media:
             body["media"] = media
+        if attachment:
+            # a small generated file (calendar .ics); the bridge accepts it only for kind=assistant
+            body["attachment"] = {"filename": attachment["filename"], "mime_type": attachment["mime"],
+                                  "data": base64.b64encode(attachment["data"]).decode()}
         try:
             return self._post("/api/send", body)
         except ProviderError as e:

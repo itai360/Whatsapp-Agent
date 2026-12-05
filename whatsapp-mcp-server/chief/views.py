@@ -355,3 +355,51 @@ def draft_card(d, code: str) -> str:
         "❌ לביטול: *בטל*",
         "⏳ הקוד תקף 10 דקות ולשליחה אחת בלבד",
     ])
+
+
+# ---- calendar ----------------------------------------------------------------------------------
+EV_STATUS_HE = {"suggested": "עוד לא בלו\"ז", "added": "בלו\"ז ✅", "dismissed": "נדחה"}
+
+
+def _ev_when(svc: "AgentService", e: dict) -> str:
+    if e["all_day"]:
+        return fmt_when(e["start_ts"], svc.tz).rsplit(" ", 1)[0] + " (כל היום)"
+    return fmt_when(e["start_ts"], svc.tz)
+
+
+def events_view(svc: "AgentService", offset: int = 0, page: int = 8) -> tuple[str, list[MenuItem]]:
+    evs = svc.calendar.list(("suggested", "added"), limit=200)
+    sug = [e for e in evs if e["status"] == "suggested"]
+    lines = [f"📆 *אירועים ללו\"ז* ({len(sug)} ממתינים)"]
+    if not evs:
+        lines += ["אין כרגע פגישות או אירועים קרובים שזיהיתי בצ'אטים המורשים.",
+                  "", "להוספה ידנית: *תכניס ללו\"ז פגישה עם דניאל מחר ב-10*"]
+        return "\n".join(lines), []
+    shown = evs[offset:offset + page]
+    items: list[MenuItem] = []
+    for i, e in enumerate(shown, 1):
+        mark = "🆕" if e["status"] == "suggested" else "✅"
+        lines.append(f"{i}. {mark} *{_ev_when(svc, e)}* - {short(e['title'], 50)}")
+        items.append(MenuItem(short(e["title"], 24), "event", {"event_id": e["id"]}))
+    if len(evs) > offset + page:
+        lines.append(f"\n…ועוד {len(evs) - offset - page}. כתוב *עוד*")
+    lines += ["", "בחר מספר כדי להוסיף ליומן גוגל או אפל.",
+              "_להוספה ידנית: *תכניס ללו\"ז פגישה עם דניאל מחר ב-10*_"]
+    return "\n".join(lines), items
+
+
+def event_detail(svc: "AgentService", e: dict) -> tuple[str, list[MenuItem]]:
+    lines = [f"📆 *{e['title']}*", f"🕒 {_ev_when(svc, e)}"]
+    if e.get("location"):
+        lines.append(f"📍 {e['location']}")
+    if e.get("chat_name"):
+        lines.append(f"💬 מהצ'אט: {e['chat_name']}")
+    if e.get("quote"):
+        lines.append(f"> {short(e['quote'], 160)}")
+    lines.append(f"מצב: *{EV_STATUS_HE[e['status']]}*")
+    opts = [("🟦 יומן גוגל (קישור)", "event_google"), ("🍎 יומן אפל (קובץ)", "event_ics"),
+            ("✅ הוספתי ללו\"ז", "event_added"), ("🗑 לא רלוונטי", "event_dismiss")]
+    lines.append("")
+    lines += [f"{i}. {label}" for i, (label, _) in enumerate(opts, 1)]
+    items = [MenuItem(label, act, {"event_id": e["id"]}) for label, act in opts]
+    return "\n".join(lines), items

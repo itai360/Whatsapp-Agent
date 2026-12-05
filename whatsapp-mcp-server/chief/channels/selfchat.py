@@ -72,7 +72,10 @@ class SelfChatChannel(AssistantChannel):
         text = out.text
         if out.options and not out.menu_id:
             text += "\n" + "\n".join(f"{i}. {t}" for i, (_, t) in enumerate(out.options, 1))
-        res = self.provider.send_assistant(text, media=out.media)
+        if out.attachment:
+            res = self.provider.send_assistant(text, attachment=out.attachment)
+        else:
+            res = self.provider.send_assistant(text, media=out.media)
         st = res.get("status") or ("sent" if res.get("success") else "failed")
         return SendResult(st == "sent", res.get("message_id", ""), st, "" if st == "sent" else res.get("message", ""))
 

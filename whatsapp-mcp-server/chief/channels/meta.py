@@ -202,6 +202,13 @@ class MetaChannel(AssistantChannel):
                 break
         if last.ok and out.file_path:
             last = self._send_file(out.file_path)
+        if last.ok and out.attachment:
+            import tempfile
+
+            with tempfile.TemporaryDirectory() as d:
+                fp = Path(d) / Path(out.attachment["filename"]).name
+                fp.write_bytes(out.attachment["data"])
+                last = self._send_file(str(fp))
         return last
 
     def deliver_deferred(self) -> list[str]:

@@ -124,6 +124,8 @@ rule("memory_forget", r"^(?:שכח|תשכח|מחק זיכרון|forget)\s*(.*)$"
 rule("memory_remember", r"^(?:תזכור|זכור|תרשום לך|remember)\s+(?:ש|that\s+)?(.+)$")
 
 # --- tasks ----------------------------------------------------------------------------------
+rule("events", r"""^(?:אירועים|אירועים ללו["״']?ז|לו["״']?ז|יומן|פגישות|events|calendar|(?:תכניס|תכניסי|הכנס|להכניס)\s+(?:ל)?(?:לו["״']?ז|יומן|ליומן|לוח שנה|calendar)\s+אירועים)$""")
+rule("new_event", r"""^(?:תכניס|תכניסי|תוסיף|תוסיפי|הוסף|הכנס|תקבע|תקבעי|קבע)\s+(?:ל|ב)?(?:לו["״']?ז|יומן|ליומן|לוח שנה|calendar)\s*[:\-]?\s*(.+)$""")
 rule("new_invoice", r"^(?:(?:תזכיר לי\s+)?(?:להוציא|להפיק|תוציא|הוסף)\s+)?(?:חשבונית|קבלה)\s+(?:ל|עבור|אל)\s*-?\s*(.+)$")
 rule("invoices", r"^(?:חשבוניות|חשבוניות להוצאה|הוצאת חשבוניות|להוציא חשבוניות|חשבוניות פתוחות|invoices)$")
 rule("new_task", r"^(?:משימה חדשה|הוסף משימה|תוסיף משימה|צור משימה|new task|add task|todo)\s*[:\-]?\s*(.+)$")
@@ -198,7 +200,7 @@ def parse(text: str, agent_prefix: str = "") -> Intent:
             args["on"] = groups[0] in ("הפעל", "אשר", "אפשר")
         elif name in ("perm_read_send", "perm_read", "perm_hide", "perm_never"):
             args["name"] = _strip_punct(groups[0])
-        elif name in ("memory_forget", "memory_remember", "new_task", "new_invoice", "remind", "snooze", "edit", "documents",
+        elif name in ("memory_forget", "memory_remember", "new_task", "new_invoice", "new_event", "remind", "snooze", "edit", "documents",
                       "summarize_chat", "search", "show_chat", "draft_reply", "send_file"):
             args["arg"] = (groups[0] or "").strip() if groups else ""
         elif name in ("task_done", "task_dismiss"):

@@ -184,6 +184,7 @@ class Permissions:
             c.execute("DELETE FROM notifications WHERE chat_jid = ?", (jid,))
             c.execute("DELETE FROM llm_cache WHERE chat_jids LIKE ?", (f"%{jid}%",))
             c.execute("DELETE FROM memory WHERE chat_jid = ? OR subject = ?", (jid, jid))
+            counts["calendar_events"] = c.execute("DELETE FROM calendar_events WHERE chat_jid = ?", (jid,)).rowcount
             c.execute("DELETE FROM menus WHERE items LIKE ? OR context LIKE ?", (f"%{jid}%", f"%{jid}%"))
             c.execute(
                 "UPDATE approvals SET status = 'cancelled', decided_at = ?, error = 'chat permission changed' "
@@ -231,7 +232,7 @@ class Permissions:
         with self.db.tx() as c:
             for t in ("search_fts", "media_index", "tasks", "reminders", "notifications", "llm_cache", "memory",
                       "menus", "assistant_turns", "conv_state", "approvals", "messages", "assistant_messages",
-                      "digest_runs", "contacts_meta", "mock_outbox", "jobs"):
+                      "digest_runs", "contacts_meta", "mock_outbox", "jobs", "calendar_events"):
                 c.execute(f"DELETE FROM {t}")
         if self.media_dir.exists():
             for child in self.media_dir.iterdir():

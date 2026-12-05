@@ -42,8 +42,10 @@ class AgentService(Core):
         cfg.media_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         super().__init__(cfg)
         self.extractor = Extractor(self.db, self.store, self.tasks, self.perms, self.tz)
+        self.extractor.calendar = self.calendar
         self.conv = Conversation(self.db)
         self.notifier = Notifier(self.db, self.settings, self.tasks, self.tz)
+        self.notifier.calendar = self.calendar
         self.notifier.armed_since()  # first start: history is not "new"
         self.provider = provider or make_provider(cfg, self.db)
         self.channel = channel or make_channel(cfg, self.db, self.provider)
@@ -114,7 +116,7 @@ class AgentService(Core):
                 menu = self.conv.create_menu(r.kind, text.split("\n", 1)[0][:60], r.items, {"view": r.view or {}})
             ob = Outbound(text=text, menu_id=menu.id if menu else "",
                           options=[(f"m:{menu.id}:{i}", it.label[:24]) for i, it in enumerate(menu.items, 1)] if menu else [],
-                          media=r.media, is_notification=notification)
+                          media=r.media, attachment=r.attachment, is_notification=notification)
             if self.killed() and not r.kind == "reply" and not text.startswith("🛑"):
                 log.warning("kill switch engaged - not sending")
                 out.append(SendResult(False, "", "rejected", "killed"))

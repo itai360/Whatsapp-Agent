@@ -13,6 +13,7 @@ import json
 import time
 
 from .audit import Audit
+from .calendar_events import Calendar
 from .config import Config
 from .db import Database
 from .memory import Memory
@@ -42,6 +43,7 @@ class Core:
         self.tasks = Tasks(self.db, self.perms)
         self.memory = Memory(self.db)
         self.reminders = Reminders(self.db)
+        self.calendar = Calendar(self.db, self.perms, self.tz, cfg.google_calendar_account)
 
     def connection_status(self) -> dict:
         """Connection state as the bridge last recorded it in the database

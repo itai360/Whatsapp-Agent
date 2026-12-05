@@ -35,13 +35,13 @@ class MockProvider(WhatsAppDataProvider):
     def _new_id(self) -> str:
         return "MOCK" + secrets.token_hex(8).upper()
 
-    def send_assistant(self, text: str, media: dict | None = None) -> dict:
+    def send_assistant(self, text: str, media: dict | None = None, attachment: dict | None = None) -> dict:
         if self.killed:
             return {"success": False, "status": "rejected", "message": "kill switch engaged"}
         mid = self._new_id()
         ts = now_ts()
         self.db.execute("INSERT INTO mock_outbox(id, chat_jid, kind, text, media, ts) VALUES (?,?,?,?,?,?)",
-                        (mid, OWNER_JID, "assistant", text, str(media or ""), ts))
+                        (mid, OWNER_JID, "assistant", text, str(media or (attachment or {}).get("filename", "")), ts))
         self.db.execute(
             "INSERT OR IGNORE INTO assistant_messages(id, chat_jid, sender_jid, content, ts, is_from_me, from_agent, source) "
             "VALUES (?,?,?,?,?,1,1,'live')", (mid, OWNER_JID, OWNER_JID, f"{self.cfg.agent_prefix} {text}", ts))

@@ -25,6 +25,7 @@ class Outbound:
     options: list[tuple[str, str]] = field(default_factory=list)  # (reply id, title) for interactive UIs
     media: dict | None = None  # {"chat_jid", "message_id"} - forward media the owner may see
     file_path: str = ""  # local file (meta channel uploads it)
+    attachment: dict | None = None  # small generated file {"filename", "mime", "data": bytes} (calendar .ics)
     is_notification: bool = False
 
 

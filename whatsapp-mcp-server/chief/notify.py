@@ -88,6 +88,13 @@ class Notifier:
                 self.add("invoice", f"🧾 *{t.person_name or t.chat_name}* צריך/ה חשבונית" + (f" ({amount})" if amount else "") +
                          f"\n\"{short(t.quote, 140)}\"\nכתוב *חשבוניות* לפרטים.",
                          f"invoice:{t.id}", task_id=t.id, chat_jid=t.chat_jid)
+        cal = getattr(self, "calendar", None)  # set by the agent service
+        if cal is not None:
+            for e in cal.list(("suggested",), limit=20):
+                if e["origin"] == "auto" and e["created_at"] >= armed - ARM_GRACE:
+                    self.add("event", f"📆 זיהיתי *{e['title']}* - {fmt_when(e['start_ts'], self.tz)}\n"
+                                      "כתוב *אירועים* כדי להוסיף ליומן גוגל או אפל.",
+                             f"event:{e['id']}", chat_jid=e["chat_jid"])
         hours = int(self.settings.get("notify_waiting_hours") or 0)
         if hours:
             for t in self.tasks.list(kinds=("followup", "quote"), waiting_longer_than=hours * 3600, limit=20):

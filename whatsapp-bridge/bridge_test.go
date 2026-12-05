@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"database/sql"
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -483,5 +484,32 @@ func TestRelinkAndDirectoryNeedAuthAndConfirmation(t *testing.T) {
 	}
 	if rr := doReq(b, "POST", "/api/directory/sync", "", nil); rr.Code != 401 {
 		t.Fatalf("directory without token: %d", rr.Code)
+	}
+}
+
+func TestInlineAttachmentOnlyCalendarToOwner(t *testing.T) {
+	ics := base64.StdEncoding.EncodeToString([]byte("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nEND:VCALENDAR\r\n"))
+	if _, err := decodeInlineFile(&InlineFile{Filename: "event-1.ics", MimeType: "text/calendar", Data: ics}); err != nil {
+		t.Fatalf("valid ics refused: %v", err)
+	}
+	bad := []InlineFile{
+		{Filename: "event-1.ics", MimeType: "application/pdf", Data: ics},
+		{Filename: "../../etc/passwd.ics", MimeType: "text/calendar", Data: ics},
+		{Filename: "event.exe", MimeType: "text/calendar", Data: ics},
+		{Filename: "event-1.ics", MimeType: "text/calendar", Data: base64.StdEncoding.EncodeToString([]byte("MZ binary"))},
+		{Filename: "event-1.ics", MimeType: "text/calendar", Data: base64.StdEncoding.EncodeToString(bytes.Repeat([]byte("A"), maxInlineFileBytes+10))},
+		{Filename: "event-1.ics", MimeType: "text/calendar", Data: "%%%"},
+	}
+	for i, f := range bad {
+		if _, err := decodeInlineFile(&f); err == nil {
+			t.Fatalf("bad attachment %d accepted", i)
+		}
+	}
+	// never to a third party, even with an approval
+	b := newTestBridge(t)
+	rr := doReq(b, "POST", "/api/send", testToken, map[string]any{"recipient": clientJID.String(), "message": "hi", "kind": "approved",
+		"attachment": map[string]any{"filename": "event-1.ics", "mime_type": "text/calendar", "data": ics}})
+	if rr.Code != 403 || !strings.Contains(rr.Body.String(), "kind=assistant") {
+		t.Fatalf("attachment to third party not refused: %d %s", rr.Code, rr.Body.String())
 	}
 }
