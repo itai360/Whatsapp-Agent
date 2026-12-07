@@ -33,3 +33,22 @@ def test_migration_004_keeps_tasks_and_backs_up(tmp_path):
     # a second start does not back up again
     Database(path).migrate()
     assert len(list((tmp_path / "store" / "backups").glob("*.db"))) == 1
+
+
+
+def test_stray_macos_files_in_migrations_are_ignored(tmp_path, monkeypatch):
+    # copying the project from a Mac can add AppleDouble files like "._001_x.sql"
+    import shutil
+    from importlib import resources
+
+    from chief import db as dbmod
+    mig = tmp_path / "migrations"
+    shutil.copytree(str(resources.files("chief.migrations")), mig)
+    (mig / "._001_bridge_compat.sql").write_bytes(b"\x00\x05\x16\x07 junk")
+    (mig / ".DS_Store").write_bytes(b"junk")
+    real = resources.files
+    monkeypatch.setattr(dbmod.resources, "files", lambda pkg: mig if pkg == "chief.migrations" else real(pkg))
+    d = dbmod.Database(str(tmp_path / "m.db"))
+    d.migrate()
+    names = [f.name for f in d._migration_files()]
+    assert names and not any(n.startswith(".") for n in names)

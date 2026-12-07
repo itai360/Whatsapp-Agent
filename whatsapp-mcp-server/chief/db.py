@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sqlite3
 import threading
 import time
@@ -141,7 +142,9 @@ class Database:
                 )
 
     def _migration_files(self) -> list:
-        return sorted(f for f in resources.files("chief.migrations").iterdir() if f.name.endswith(".sql"))
+        # only NNN_name.sql: ignores stray files such as macOS "._001_x.sql" copies
+        return sorted(f for f in resources.files("chief.migrations").iterdir()
+                      if re.fullmatch(r"\d{3}_[\w.-]+\.sql", f.name))
 
     def _backup_before(self, version: int) -> Path | None:
         """Copy an existing database before a schema migration (SQLite online
