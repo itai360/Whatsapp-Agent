@@ -14,7 +14,16 @@ from typing import TYPE_CHECKING
 from .conversation import MenuItem
 from .extraction import short
 from .tasks import Task
-from .timeutil import HEB_WEEKDAYS, fmt_date, fmt_when, heb_weekday_index, local_now, now_ts, start_of_local_day
+from .timeutil import (
+    HEB_WEEKDAYS,
+    fmt_date,
+    fmt_when,
+    heb_weekday_index,
+    local_now,
+    now_ts,
+    start_of_local_day,
+    to_local,
+)
 from .views import SEP, connection_line, task_line
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -36,14 +45,18 @@ def _section(svc, title: str, tasks: list[Task], items: list[MenuItem], lines: l
 
 
 def daily(svc: "AgentService", short_mode: bool | None = None) -> tuple[str, list[MenuItem]]:
+    """Morning snapshot: three counts, then "to handle today", "waiting for
+    you", "waiting for others" and today's meetings, then the rest."""
     if short_mode is None:
         short_mode = bool(svc.settings.get("short_mode"))
     now = local_now(svc.tz)
     day0 = start_of_local_day(svc.tz)
+    day_end = day0 + 86400
     limit = 3 if short_mode else PER_SECTION
     hour = now.hour
     greet = "בוקר טוב" if 4 <= hour < 12 else ("צהריים טובים" if hour < 17 else "ערב טוב")
-    lines = [f"🌅 *{greet}! סיכום יומי* · יום {HEB_WEEKDAYS[heb_weekday_index(now)]} {now:%d/%m}"]
+    lines = [f"🌅 *{greet}, הנה תמונת המצב שלך להיום*",
+             f"_סיכום יומי · יום {HEB_WEEKDAYS[heb_weekday_index(now)]} {now:%d/%m}_"]
     conn = connection_line(svc)
     if not conn.startswith("🟢 מחובר") or "⚠️" in conn:
         lines.append(conn)
@@ -55,31 +68,40 @@ def daily(svc: "AgentService", short_mode: bool | None = None) -> tuple[str, lis
         used.update(t.id for t in out)
         return out
 
-    urgent = take(svc.tasks.list(min_priority="high", limit=20) +
-                  svc.tasks.list(due_before=now_ts() + 86400, limit=20))
-    urgent = sorted({t.id: t for t in urgent}.values(), key=lambda t: (t.due_at or 2**40, t.waiting_since))
-    waiting = take(svc.tasks.list(kinds=("followup",), limit=30))
-    commitments = take(svc.tasks.list(kinds=("commitment",), limit=30))
-    quotes = take(svc.tasks.list(kinds=("quote",), limit=30))
+    urgent_all = svc.tasks.list(min_priority="high", limit=50) + svc.tasks.list(due_before=day_end, limit=50)
+    urgent_all = sorted({t.id: t for t in urgent_all}.values(), key=lambda t: (t.due_at or 2**40, t.waiting_since))
+    counts = svc.tasks.counts()
+    lines += ["",
+              f"📋 משימות פתוחות: *{counts['all_open']}*",
+              f"🔥 דחופות: *{len(urgent_all)}*",
+              f"💬 ממתינים למענה ממך: *{counts['waiting_on_me']}*"]
+
+    today = take(urgent_all) + take(svc.tasks.list(kinds=("commitment", "task"), limit=30))
+    waiting = take(svc.tasks.list(kinds=("followup", "quote"), limit=30))
+    others = take(svc.tasks.list(kinds=("client_wait",), limit=30))
     invoices = take(svc.tasks.list(kinds=("invoice",), limit=30))
     deadlines = take(svc.tasks.list(due_before=now_ts() + 7 * 86400, limit=30))
-    client_wait = take(svc.tasks.list(kinds=("client_wait",), waiting_longer_than=2 * 86400, limit=30))
 
-    _section(svc, "🔥 דחוף / יעד היום", urgent, items, lines, limit)
-    _section(svc, "⏳ מחכים לך", waiting, items, lines, limit)
-    _section(svc, "🤝 הבטחת", commitments, items, lines, limit)
-    _section(svc, "💰 הצעות מחיר", quotes, items, lines, limit)
-    _section(svc, "🧾 חשבוניות להוצאה", invoices, items, lines, limit)
+    _section(svc, "❗ לטיפול היום", today, items, lines, limit)
+    _section(svc, "💬 מחכים לתשובה ממך", waiting, items, lines, limit)
+    _section(svc, "⏳ ממתינים לאחרים", others, items, lines, limit)
+    meetings = 0
     if getattr(svc, "calendar", None):
         evs = svc.calendar.upcoming(days=2)
-        if evs:
-            lines += ["", f"*📆 היום ומחר ({len(evs)})*"]
-            for e in evs[:limit]:
-                lines.append(f"• {fmt_when(e['start_ts'], svc.tz)} - {short(e['title'], 60)}" +
+        todays = [e for e in evs if e["start_ts"] < day_end]
+        tomorrow = [e for e in evs if day_end <= e["start_ts"] < day_end + 86400]
+        meetings = len(todays)
+        if todays:
+            lines += ["", f"*📆 פגישות היום ({len(todays)})*"]
+            for e in todays[:limit]:
+                when = "כל היום" if e["all_day"] else f"{to_local(e['start_ts'], svc.tz):%H:%M}"
+                lines.append(f"• {when} - {short(e['title'], 60)}" +
                              ("" if e["status"] == "added" else " _(עוד לא בלו\"ז)_"))
+        if tomorrow:
+            lines.append(f"📆 מחר: {len(tomorrow)} " + ("פגישה" if len(tomorrow) == 1 else "פגישות") + " · *אירועים*")
+    _section(svc, "🧾 חשבוניות להוצאה", invoices, items, lines, limit)
     if not short_mode:
         _section(svc, "📅 דדליינים השבוע", deadlines, items, lines, limit)
-        _section(svc, "⌛ מחכה ללקוח (מעל יומיים)", client_wait, items, lines, limit)
         mentions = svc.store.messages(since=day0 - 86400, limit=40)
         mentions = [m for m in mentions if m.mentions_me and m.is_group]
         if mentions:
@@ -95,16 +117,16 @@ def daily(svc: "AgentService", short_mode: bool | None = None) -> tuple[str, lis
         if act:
             total = sum(a["messages"] for a in act)
             lines += ["", f"💬 פעילות מאתמול: {total} הודעות ב-{len(act)} צ'אטים"]
-    if len(items) == 0 and len(lines) <= 2:
+    if not items and not meetings:
         lines += ["", "אין משהו פתוח שדורש אותך כרגע ✨"]
     reminders = svc.db.query("SELECT text, due_at FROM reminders WHERE status = 'pending' AND due_at < ? ORDER BY due_at",
-                             (day0 + 86400,))
+                             (day_end,))
     if reminders:
         lines += ["", "*⏰ תזכורות להיום*"] + [f"• {fmt_when(r['due_at'], svc.tz)} - {short(r['text'], 60)}" for r in reminders[:5]]
     new_chats = svc.perms.count_new_chats()
     if new_chats:
-        lines += ["", f"🆕 {new_chats} צ'אטים חדשים ממתינים להרשאה - כתוב *הרשאות*"]
-    lines += ["", SEP, "השב מספר לפרטים · *תפריט* · *" + ("מצב מלא" if short_mode else "מצב קצר") + "*"]
+        lines += ["", f"🆕 {new_chats} צ'אטים חדשים ממתינים להרשאה - כתבי *הרשאות*"]
+    lines += ["", SEP, "השיבי מספר לפרטים · *תפריט* · *" + ("מצב מלא" if short_mode else "מצב קצר") + "*"]
     return "\n".join(lines), items
 
 
