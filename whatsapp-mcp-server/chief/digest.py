@@ -68,19 +68,22 @@ def daily(svc: "AgentService", short_mode: bool | None = None) -> tuple[str, lis
         used.update(t.id for t in out)
         return out
 
-    urgent_all = svc.tasks.list(min_priority="high", limit=50) + svc.tasks.list(due_before=day_end, limit=50)
+    B = "business"  # personal life gets its own section, never mixed into the business lists
+    urgent_all = (svc.tasks.list(min_priority="high", domain=B, limit=50)
+                  + svc.tasks.list(due_before=day_end, domain=B, limit=50))
     urgent_all = sorted({t.id: t for t in urgent_all}.values(), key=lambda t: (t.due_at or 2**40, t.waiting_since))
-    counts = svc.tasks.counts()
+    counts = svc.tasks.counts(domain=B)
     lines += ["",
               f"📋 משימות פתוחות: *{counts['all_open']}*",
               f"🔥 דחופות: *{len(urgent_all)}*",
               f"💬 ממתינים למענה ממך: *{counts['waiting_on_me']}*"]
 
-    today = take(urgent_all) + take(svc.tasks.list(kinds=("commitment", "task"), limit=30))
-    waiting = take(svc.tasks.list(kinds=("followup", "quote"), limit=30))
-    others = take(svc.tasks.list(kinds=("client_wait",), limit=30))
-    invoices = take(svc.tasks.list(kinds=("invoice",), limit=30))
-    deadlines = take(svc.tasks.list(due_before=now_ts() + 7 * 86400, limit=30))
+    today = take(urgent_all) + take(svc.tasks.list(kinds=("commitment", "task"), domain=B, limit=30))
+    waiting = take(svc.tasks.list(kinds=("followup", "quote"), domain=B, limit=30))
+    others = take(svc.tasks.list(kinds=("client_wait",), domain=B, limit=30))
+    invoices = take(svc.tasks.list(kinds=("invoice",), domain=B, limit=30))
+    deadlines = take(svc.tasks.list(due_before=now_ts() + 7 * 86400, domain=B, limit=30))
+    personal = take(svc.tasks.list(domain="personal", limit=30))
 
     _section(svc, "❗ לטיפול היום", today, items, lines, limit)
     _section(svc, "💬 מחכים לתשובה ממך", waiting, items, lines, limit)
@@ -100,6 +103,7 @@ def daily(svc: "AgentService", short_mode: bool | None = None) -> tuple[str, lis
         if tomorrow:
             lines.append(f"📆 מחר: {len(tomorrow)} " + ("פגישה" if len(tomorrow) == 1 else "פגישות") + " · *אירועים*")
     _section(svc, "🧾 חשבוניות להוצאה", invoices, items, lines, limit)
+    _section(svc, "🏠 אישי", personal, items, lines, limit)
     if not short_mode:
         _section(svc, "📅 דדליינים השבוע", deadlines, items, lines, limit)
         mentions = svc.store.messages(since=day0 - 86400, limit=40)

@@ -10,11 +10,19 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from .conversation import MenuItem
 from . import invoices as inv
+from .conversation import MenuItem
 from .extraction import short
 from .tasks import KIND_HE, PRIORITY_HE, STATUS_HE, Task
-from .timeutil import HEB_WEEKDAYS, fmt_age, fmt_when, heb_weekday_index, local_now, now_ts, start_of_local_day
+from .timeutil import (
+    HEB_WEEKDAYS,
+    fmt_age,
+    fmt_when,
+    heb_weekday_index,
+    local_now,
+    now_ts,
+    start_of_local_day,
+)
 
 if TYPE_CHECKING:  # pragma: no cover
     from .service import AgentService
@@ -159,6 +167,15 @@ def task_list(svc: "AgentService", title: str, tasks: list[Task], total: int | N
     return "\n".join(lines), items
 
 
+def followup_text(t: Task) -> str:
+    """A ready follow-up for something the owner is waiting for. Only words
+    from the chat - no dates, prices or promises the owner did not write."""
+    first = (t.person_name or "").split(" ")[0] if t.person_name and not t.chat_jid.endswith("@g.us") else ""
+    hello = f"היי {first}," if first and not first[0].isdigit() else "היי,"
+    what = short(t.quote, 90) if t.quote else short(t.title, 90)
+    return f"{hello} רק מזכירה לגבי \"{what}\" 🙏\nאשמח לעדכון כשאפשר."
+
+
 def task_detail(svc: "AgentService", t: Task) -> tuple[str, list[MenuItem]]:
     lines = [f"📌 *{t.title}*"]
     who = t.person_name or ""
@@ -172,6 +189,8 @@ def task_detail(svc: "AgentService", t: Task) -> tuple[str, list[MenuItem]]:
         lines.append(f"📅 יעד: {fmt_when(t.due_at, svc.tz)}" + (f" (\"{t.due_text}\")" if t.due_text else ""))
     if t.client or t.project:
         lines.append("📁 " + " / ".join(x for x in (t.client, t.project) if x))
+    if t.domain == "personal":
+        lines.append("🏠 אישי")
     if t.kind == "invoice":
         lines.append("🧾 *פרטים לחשבונית (רק מה שנכתב בצ'אט):*")
         lines += inv.details_lines(t.details or {})
@@ -184,13 +203,17 @@ def task_detail(svc: "AgentService", t: Task) -> tuple[str, list[MenuItem]]:
     if t.origin != "manual":
         lines.append(f"_זוהה אוטומטית (ביטחון {int(t.confidence * 100)}%)_")
     acts: list[tuple[str, str, dict]] = [("✅ הוצאתי את החשבונית" if t.kind == "invoice" else "✅ טופל", "task_done", {})]
-    if t.chat_jid:
+    if t.chat_jid and t.kind == "client_wait":
+        acts.append((f"📝 הכן תזכורת ל{short(who or t.chat_name, 20)}", "task_followup", {}))
+    elif t.chat_jid:
         acts.append(("✍️ נסח תשובה", "task_draft", {}))
     acts += [("⏰ תזכיר מחר", "task_remind", {"when": "מחר ב-9"}), ("⏰ תזכיר בעוד שעה", "task_remind", {"when": "בעוד שעה"})]
     if t.chat_jid:
         acts.append(("💬 הצג שיחה", "show_chat", {"chat_jid": t.chat_jid}))
     if t.status != "in_progress":
         acts.append(("🔧 סמן בטיפול", "task_status", {"status": "in_progress"}))
+    acts.append(("💼 העבר לעסקי" if t.domain == "personal" else "🏠 העבר לאישי", "task_domain",
+                 {"domain": "business" if t.domain == "personal" else "personal"}))
     acts.append(("🔕 אל תזכיר שוב", "task_dismiss", {}))
     lines.append("")
     items = []

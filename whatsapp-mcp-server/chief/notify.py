@@ -11,9 +11,20 @@ from .db import Database
 from .extraction import short
 from .settings import Settings
 from .tasks import Tasks
-from .timeutil import fmt_age, fmt_when, in_window, local_now, now_ts, start_of_local_day, window_end_ts
+from .timeutil import (
+    fmt_age,
+    fmt_when,
+    in_window,
+    local_now,
+    now_ts,
+    start_of_local_day,
+    window_end_ts,
+)
 
 WAITING_NUDGE_MAX_AGE = 48 * 3600
+LEVELS = ("critical", "high", "normal", "low")
+OVERDUE_WINDOW = 3 * 86400  # an overdue promise older than this belongs in the digest, not in a push
+WAITING_OTHERS_MAX = 14 * 86400
 ARM_GRACE = 3600  # messages from the hour before the first start still count as new
 
 
@@ -53,11 +64,18 @@ class Notifier:
 
     # -- creation -------------------------------------------------------------------------
     def add(self, kind: str, text: str, dedupe_key: str, task_id: int | None = None, chat_jid: str = "",
-            urgent: bool = False, send_after: int = 0) -> int | None:
+            urgent: bool = False, send_after: int = 0, level: str | None = None) -> int | None:
+        """level: critical (always, even past the daily cap) / high / normal / low
+        (low never pushes - it waits for the digest)."""
+        level = level or ("critical" if urgent else "high")
+        if level not in LEVELS:
+            raise ValueError(level)
+        if level == "low":
+            return None
         cur = self.db.execute(
-            "INSERT OR IGNORE INTO notifications(kind, dedupe_key, chat_jid, task_id, text, urgent, status, created_at, send_after) "
-            "VALUES (?,?,?,?,?,?, 'pending', ?, ?)",
-            (kind, dedupe_key, chat_jid, task_id, text, 1 if urgent else 0, now_ts(), send_after))
+            "INSERT OR IGNORE INTO notifications(kind, dedupe_key, chat_jid, task_id, text, urgent, status, created_at, "
+            "send_after, level) VALUES (?,?,?,?,?,?, 'pending', ?, ?, ?)",
+            (kind, dedupe_key, chat_jid, task_id, text, 1 if level == "critical" else 0, now_ts(), send_after, level))
         return cur.lastrowid if cur.rowcount else None
 
     def armed_since(self) -> int:
@@ -109,6 +127,35 @@ class Notifier:
             if t.due_at and t.due_at >= now_ts() - 3600:
                 self.add("deadline", f"📅 *יעד מתקרב* ({fmt_when(t.due_at, self.tz)}): {t.title}", f"deadline:{t.id}:{t.due_at}",
                          task_id=t.id, chat_jid=t.chat_jid, urgent=True)
+
+    def proactive(self) -> None:
+        """State-based alerts that need no new message: a promise to the owner
+        that passed its date, a long wait for a supplier / client, a promise the
+        owner made that is overdue. Only items detected after the assistant
+        started (history goes to the digest), each alert once."""
+        armed = self.armed_since() - ARM_GRACE
+        ts = now_ts()
+        days = int(self.settings.get("waiting_others_days") or 3)
+        for t in self.tasks.list(kinds=("client_wait",), limit=100):
+            if t.waiting_since < armed:
+                continue
+            who = t.person_name or t.chat_name
+            if t.due_at and ts - OVERDUE_WINDOW <= t.due_at < ts:
+                promised = (t.details or {}).get("type") == "promise" or (t.details or {}).get("promised")
+                head = (f"⏰ *{who}* {'אמר/ה' if promised else 'התבקש/ה'} \"{t.due_text or fmt_when(t.due_at, self.tz)}\""
+                        " - ועוד לא הגיע")
+                self.add("overdue_promise", f"{head}\n\"{short(t.quote, 140)}\"", f"overdue:{t.id}:{t.due_at}",
+                         task_id=t.id, chat_jid=t.chat_jid, level="high")
+            elif not t.due_at and days * 86400 <= ts - t.waiting_since <= WAITING_OTHERS_MAX and t.priority != "low":
+                self.add("waiting_others", f"⏳ *עדיין מחכה ל{who}* כבר {fmt_age(ts - t.waiting_since)}\n"
+                                           f"\"{short(t.quote, 140)}\"",
+                         f"waiting_others:{t.id}", task_id=t.id, chat_jid=t.chat_jid, level="normal")
+        for t in self.tasks.list(kinds=("commitment", "task"), due_before=ts, limit=50):
+            if t.waiting_since < armed or not t.due_at or t.due_at < ts - OVERDUE_WINDOW:
+                continue
+            self.add("overdue_commitment", f"⚠️ *עבר המועד* ({fmt_when(t.due_at, self.tz)}): {t.title}"
+                     + (f"\n\"{short(t.quote, 120)}\"" if t.quote else ""),
+                     f"overdue_c:{t.id}:{t.due_at}", task_id=t.id, chat_jid=t.chat_jid, level="high")
 
     # -- delivery decisions ---------------------------------------------------------------
     def muted(self, n: dict) -> bool:

@@ -133,6 +133,8 @@ rule("remind", r"^(?:תזכיר לי|תזכירי לי|תזכיר|הזכר לי|
 rule("snooze", r"^(?:דחה|תדחה|דחי|snooze|postpone)\s*(.*)$")
 rule("task_done", r"^(?:סמן כבוצע|סמן כבוצעה|סמני כבוצע|בוצע|בוצעה|טופל|טיפלתי|סיימתי|done|✅|סגור|סגרתי|הושלם|הושלמה)(?:\s+(.*))?$")
 rule("task_dismiss", r"^(?:לא רלוונטי|התעלם|dismiss|תתעלם|מחק משימה|אל תזכיר שוב|לא להזכיר)(?:\s+(.*))?$")
+rule("chat_domain", r"^(?:סמן|סמני|הגדר|הגדירי|שייך|שייכי)\s+(?:את\s+)?(?:ה(?:צ'?אט|קבוצה)\s+(?:של\s+)?)?(.+?)\s+(?:כ-?|ל-?)\s*"
+                   r"(אישי|אישית|עסקי|עסקית|ספק|ספקית|קבלן|נגר|חשמלאי|בעל מקצוע|לקוח|לקוחה|לקוחות|משפחה|גן)$")
 rule("task_status", r"^(?:סמן|העבר|שנה)\s+(?:את\s+)?(.*?)\s*(?:כ|ל|ל-)\s*(בטיפול|מחכה ללקוח|מחכה לי|דורשת בירור|נדחתה|פתוחה)$")
 
 # --- drafting / sending -----------------------------------------------------------------------
@@ -148,7 +150,10 @@ rule("digest_today", r"^(?:סיכום|סיכום יומי|סיכום היום|ס
 rule("waiting", r"(?:מי מחכה|מחכים לי|מחכה לי|ממתינים לי|למי לא עניתי|לא עניתי|who'?s waiting|unanswered)")
 rule("quotes", r"(?:הצעות מחיר|הצעת מחיר פתוחות|quotes)")
 rule("commitments", r"(?:מה הבטחתי|הבטחות|התחייבויות|commitments|promised)")
-rule("client_wait", r"(?:מחכה ל(?:ה)?לקוח|מחכים ללקוחות|ממתין ללקוח|waiting on client)")
+rule("client_wait", r"(?:מחכה ל(?:ה)?לקוח|מחכים ללקוחות|ממתין ללקוח|ממתינה ללקוח|למי אני מחכה|למי אני ממתינה|"
+                   r"ממתינה לאחרים|ממתינים לאחרים|מחכה לאחרים|מחכה לספקים|מחכה לקבלנים|waiting on client|waiting for others)")
+rule("personal", r"^(?:אישי|אישיות|משימות אישיות|המשימות האישיות|רשימה אישית|החיים האישיים|personal)$")
+rule("business", r"^(?:עסקי|משימות עסקיות|המשימות העסקיות|העסק|business)$")
 rule("deadlines", r"(?:דדליי[ןנ]|דד ליי[ןנ]|deadlines?|תאריכי יעד|מועדים|מה צריך להגיש)")
 rule("tasks", r"^(?:משימות|המשימות|המשימות שלי|tasks|todo|מה יש לי לעשות|מה פתוח|רשימת משימות)(.*)$")
 rule("groups", r"(?:קבוצות|סיכום קבוצות|מה קורה בקבוצות|groups)$")
@@ -215,6 +220,8 @@ def parse(text: str, agent_prefix: str = "") -> Intent:
             args["status_he"] = groups[1]
         elif name == "send_to":
             args["name"], args["text"] = groups[0].strip(), groups[1].strip()
+        elif name == "chat_domain":
+            args["arg"], args["arg2"] = groups[0].strip(), groups[1]
         elif name == "waiting":
             args["days"] = _days_arg(t) if re.search(r"יותר|מעל|more than|longer", t) else None
         elif name == "tasks":

@@ -17,7 +17,14 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING
 
-from .timeutil import heb_weekday_index, local_date_str, local_dt_at, local_now, now_ts, parse_hhmm
+from .timeutil import (
+    heb_weekday_index,
+    local_date_str,
+    local_dt_at,
+    local_now,
+    now_ts,
+    parse_hhmm,
+)
 
 if TYPE_CHECKING:  # pragma: no cover
     from .service import AgentService

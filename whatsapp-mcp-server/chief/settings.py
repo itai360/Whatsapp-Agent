@@ -29,6 +29,7 @@ DEFAULTS: dict[str, Any] = {
     "quiet_end": "07:30",
     "max_notifications_per_day": 6,
     "notify_waiting_hours": 4,  # nudge when someone has waited this long
+    "waiting_others_days": 3,  # nudge when the owner has waited this many days for someone (no promised date)
     "retention_days": 0,  # 0 = keep everything
     "ai_consent": False,  # no data goes to an external AI provider until True
     "ai_consent_at": 0,
@@ -95,7 +96,7 @@ def _validate(key: str, value: Any) -> None:
     elif key == "weekly_day":
         if not isinstance(value, int) or not 0 <= value <= 6:
             raise ValueError("weekly_day must be 0-6")
-    elif key in ("max_notifications_per_day", "notify_waiting_hours"):
+    elif key in ("max_notifications_per_day", "notify_waiting_hours", "waiting_others_days"):
         if not isinstance(value, int) or not 0 <= value <= 100:
             raise ValueError(f"{key} must be 0-100")
     elif key == "retention_days":

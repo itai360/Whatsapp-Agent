@@ -16,6 +16,7 @@ from .audit import Audit
 from .calendar_events import Calendar
 from .config import Config
 from .db import Database
+from .domains import Domains
 from .memory import Memory
 from .notify import Reminders
 from .permissions import Permissions
@@ -41,6 +42,8 @@ class Core:
         self.store = Store(self.db, self.perms)
         self.search = Search(self.db, self.perms)
         self.tasks = Tasks(self.db, self.perms)
+        self.domains = Domains(self.db, self.store)
+        self.tasks.domains = self.domains
         self.memory = Memory(self.db)
         self.reminders = Reminders(self.db)
         self.calendar = Calendar(self.db, self.perms, self.tz, cfg.google_calendar_account)

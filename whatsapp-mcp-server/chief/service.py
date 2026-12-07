@@ -187,6 +187,7 @@ class AgentService(Core):
             st = self.extractor.run()
             out["extracted"] = st.created
             self.notifier.from_tasks(st.new_urgent or [])
+            self.notifier.proactive()
             out["jobs"] = self._process_jobs()
         try:
             self.media.enqueue_new()
@@ -338,7 +339,10 @@ def _notification_items(t) -> list[MenuItem]:
     items = [MenuItem("✅ טופל", "task_done", {"task_id": t.id}, ver=t.updated_at),
              MenuItem("⏰ תזכיר מחר", "task_remind", {"task_id": t.id, "when": "מחר ב-9"}),
              MenuItem("⏰ בעוד שעה", "task_remind", {"task_id": t.id, "when": "בעוד שעה"})]
-    if t.chat_jid:
+    if t.chat_jid and t.kind == "client_wait":
+        items += [MenuItem("📝 הכן תזכורת לשליחה", "task_followup", {"task_id": t.id}),
+                  MenuItem("💬 הצג שיחה", "show_chat", {"chat_jid": t.chat_jid})]
+    elif t.chat_jid:
         items += [MenuItem("✍️ נסח תשובה", "task_draft", {"task_id": t.id}),
                   MenuItem("💬 הצג שיחה", "show_chat", {"chat_jid": t.chat_jid})]
     items.append(MenuItem("🔕 אל תזכיר שוב", "task_dismiss", {"task_id": t.id}))

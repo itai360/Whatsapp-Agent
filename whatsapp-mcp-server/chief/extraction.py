@@ -56,6 +56,19 @@ DEFER_WORDS = re.compile(
     re.I,
 )
 FULFIL_WORDS = re.compile(r"(מצורף|מצורפת|מצורפים|שלחתי|הנה ה|הנה|העברתי|attached|here is|here's|sent you)", re.I)
+# the other side promises something ("אשלח לך מחר את המידות", "ההתקנה תהיה ביום שלישי")
+OTHER_PROMISE = re.compile(
+    r"(אשלח|אעביר|אכין|אבדוק|אחזור אלי|אעדכן|אגיע|נגיע|נשלח|נעביר|נכין|נבדוק|נחזור|נעדכן|נתקין|נספק|"
+    r"יגיע|תגיע|יגיעו|תקבלי|תקבל|האספקה|ההתקנה|i'?ll send|will send|i'?ll check|will deliver)", re.I)
+# the owner asks someone for something and will wait for it
+OWNER_ASK = re.compile(
+    r"(תשלח|תשלחי|תשלחו|תעביר|תעבירי|תעבירו|אשמח לקבל|אשמח שתשלח|אשמח שתעביר|אשמח לאישור|אשמח להצעת|מחכה ל|"
+    r"מחכה לאישור|ממתינה ל|תעדכן|תעדכני|תעדכנו|תאשר|תאשרי|תאשרו|תבדוק|תבדקי|תבדקו|צריכה ממך|צריכה מכם|"
+    r"תזכורת לגבי|להעביר את התשלום|העברת התשלום|את המקדמה|please send|can you send|waiting for)", re.I)
+APPROVE_WORDS = re.compile(r"(מאשר|מאשרת|מאשרים|אושר|מאושר|סגרנו|סגור|approved|confirmed)", re.I)
+PAID_WORDS = re.compile(r"(העברתי|שילמתי|הועבר|בוצעה העברה|ביט|פייבוקס|paid|transferred)", re.I)
+PAY_ASK = re.compile(r"(תשלום|מקדמה|העברה בנקאית|יתרה|payment|invoice due)", re.I)
+APPROVAL_ASK = re.compile(r"(אישור|לאשר|תאשר|תאשרי|תאשרו|approve)", re.I)
 
 
 def is_ack(text: str) -> bool:
@@ -186,11 +199,31 @@ class Extractor:
     def _incoming(self, m: Msg, text: str, st: ExtractStats) -> None:
         if m.is_group and "@" in text:
             text = humanize_mentions(text, self.own_ids, self.store.contact_name)
-        # Any reply from the client closes "waiting for client" items.
+        # Things the owner waits for in this chat. A question closes on any real
+        # answer; a request / a promise closes only when it is delivered (a file,
+        # "מצורף", an approval, a payment) - "אשלח מחר" turns it into a promise.
+        stamp = f"{to_local(m.ts, self.tz):%d/%m %H:%M}"
+        addressed = not m.is_group or m.mentions_me or self._replies_to_me(m)
+        promise = bool(OTHER_PROMISE.search(text)) and not is_ack(text) and addressed
+        delivered = (m.media_type in ("document", "image", "video") or bool(FULFIL_WORDS.search(text))
+                     or bool(APPROVE_WORDS.search(text)) or bool(PAID_WORDS.search(text)))
+        due = (parse_deadline(text, to_local(m.ts, self.tz)) or self._explicit_day(text, to_local(m.ts, self.tz))
+               if promise else None)
+        handled_promise = False
         for t in self.tasks.list(kinds=("client_wait",), chat_jid=m.chat_jid, include_snoozed=True):
-            if t.waiting_since < m.ts and not is_ack(text):
-                if self.tasks.auto_resolve(t.id, m.id, f"{m.who} ענה/תה {to_local(m.ts, self.tz):%d/%m %H:%M}"):
+            if m.id in t.source_message_ids or t.waiting_since > m.ts or is_ack(text):
+                continue
+            if m.is_group and not addressed:
+                continue
+            typ = (t.details or {}).get("type", "question")
+            if typ == "question" or (delivered and not (promise and not m.media_type)):
+                if self.tasks.auto_resolve(t.id, m.id, f"{m.who} ענה/תה {stamp}"):
                     st.resolved += 1
+            elif promise and not t.manual_lock:
+                self.tasks.merge_details(t.id, {"promised": short(text, 200)})
+                if due and not t.due_at:
+                    self.tasks.update(t.id, actor="auto", due_at=int(due.dt.timestamp()), due_text=due.text)
+                handled_promise = True
         # details for an invoice that is already open in this chat (filled, never overwritten)
         found = inv.parse_details(text)
         if found:
@@ -204,6 +237,10 @@ class Extractor:
             self._invoice(m, text, st, requested_by=m.sender_name or m.chat_name)
             return
         if age > self.MAX_AGE_CREATE:
+            return
+        if promise and not delivered:
+            if not handled_promise:
+                self._others_promise(m, text, due, st)
             return
         if not is_request(text) and not (m.media_type == "document" and not m.is_group):
             return
@@ -231,6 +268,16 @@ class Extractor:
                 st.new_urgent.append(tid)  # type: ignore[union-attr]
         else:
             st.merged += 1
+
+    def _others_promise(self, m: Msg, text: str, due, st: ExtractStats) -> None:
+        who = m.sender_name or m.chat_name
+        tid, created = self.tasks.create(
+            f"מחכה ל{who}: {short(text, 60)}", "client_wait", person_name=who, person_jid=m.sender_jid,
+            chat_jid=m.chat_jid, chat_name=m.chat_name, source_message_ids=[m.id], quote=short(text, 300),
+            waiting_since=m.ts, priority="normal", confidence=0.6,
+            due_at=int(due.dt.timestamp()) if due else None, due_text=due.text if due else "",
+            dedupe_key=f"promise:{m.chat_jid}:{m.id}", details={"type": "promise"}, merge=False)
+        st.created += int(created)
 
     def _invoice(self, m: Msg, text: str, st: ExtractStats, requested_by: str, promised: bool = False) -> None:
         who = m.chat_name if (promised or not m.is_group) else requested_by
@@ -319,13 +366,27 @@ class Extractor:
             )
             st.created += int(created)
             st.merged += int(not created)
-        # 4) the owner asked the client something in a direct chat
-        elif not m.is_group and text.strip().endswith("?") and not deferral:
+        # 4) the owner asked someone for something (a quote, measurements, an
+        #    approval, a payment) or asked a question in a direct chat
+        elif not deferral and not fulfil and (OWNER_ASK.search(text) or (not m.is_group and text.strip().endswith("?"))):
+            ask = bool(OWNER_ASK.search(text))
+            who = m.chat_name
+            if QUOTE_WORDS.search(text):
+                title = f"הצעת מחיר מ{who}"
+            elif PAY_ASK.search(text):
+                title = f"תשלום מ{who}"
+            elif APPROVAL_ASK.search(text):
+                title = f"אישור מ{who}: {short(text, 50)}"
+            else:
+                title = f"מחכה ל{who}: {short(text, 60)}"
+            ask_due = parse_deadline(text, local)
             self.tasks.create(
-                f"מחכה ל{m.chat_name}: {short(text, 60)}", "client_wait", person_name=m.chat_name,
-                person_jid=m.chat_jid, chat_jid=m.chat_jid, chat_name=m.chat_name, source_message_ids=[m.id],
-                quote=short(text, 300), waiting_since=m.ts, priority="low", confidence=0.5,
-                dedupe_key=f"client_wait:{m.chat_jid}:{m.id}",
+                title, "client_wait", person_name=who,
+                person_jid=m.chat_jid if not m.is_group else "", chat_jid=m.chat_jid, chat_name=m.chat_name,
+                source_message_ids=[m.id], quote=short(text, 300), waiting_since=m.ts,
+                priority="normal" if ask else "low", confidence=0.6 if ask else 0.5,
+                due_at=int(ask_due.dt.timestamp()) if ask_due else None, due_text=ask_due.text if ask_due else "",
+                dedupe_key=f"client_wait:{m.chat_jid}:{m.id}", details={"type": "request" if ask else "question"},
             )
 
     @staticmethod

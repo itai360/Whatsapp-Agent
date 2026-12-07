@@ -204,13 +204,15 @@ class Router:
 
         # ---- views ---------------------------------------------------------------------------
         simple_views = {"events": "events", "invoices": "invoices", "digest_today": "digest", "weekly": "weekly", "quotes": "quotes", "commitments": "commitments",
-                        "client_wait": "client_wait", "deadlines": "deadlines", "groups": "groups", "settings": "settings",
+                        "client_wait": "client_wait", "personal": "personal", "business": "business", "deadlines": "deadlines", "groups": "groups", "settings": "settings",
                         "permissions": "permissions", "what_read": "what_read", "usage": "usage", "status": "status",
                         "memory_show": "memory", "audit": "audit", "activity": "activity"}
         if n in simple_views:
             return self.show(st, {"view": simple_views[n]}, res)
         if n == "waiting":
             return self.show(st, {"view": "waiting", "days": a.get("days")}, res)
+        if n == "chat_domain":
+            return self._chat_domain(a.get("arg", ""), a.get("arg2", ""), res)
         if n == "tasks":
             return self.show(st, {"view": "tasks", "urgent": a.get("urgent"), "week": a.get("week"),
                                   "today": a.get("today")}, res)
@@ -338,7 +340,7 @@ class Router:
         if not st.menu_stack or st.menu_stack[-1] != k:
             st.menu_stack.append(k)
         st.menu_stack = st.menu_stack[-10:]
-        if spec.get("view") in ("waiting", "tasks", "commitments", "quotes", "client_wait", "deadlines", "invoices", "permissions",
+        if spec.get("view") in ("waiting", "tasks", "commitments", "quotes", "client_wait", "personal", "business", "deadlines", "invoices", "permissions",
                                 "new_chats", "search", "documents", "events"):
             st.last_list = spec
         res.replies.append(r)
@@ -358,7 +360,7 @@ class Router:
         if v == "weekly":
             text, items = digest.weekly(svc)
             return Reply(text, items, spec, kind="digest")
-        if v in ("waiting", "tasks", "commitments", "quotes", "client_wait", "deadlines", "invoices"):
+        if v in ("waiting", "tasks", "commitments", "quotes", "client_wait", "personal", "business", "deadlines", "invoices"):
             kw: dict = {}
             title = ""
             if v == "waiting":
@@ -387,7 +389,13 @@ class Router:
                 title = "💰 *הצעות מחיר*"
             elif v == "client_wait":
                 kw["kinds"] = ("client_wait",)
-                title = "⌛ *מחכה ללקוחות*"
+                title = "⏳ *ממתינה לאחרים* (ספקים, קבלנים, לקוחות)"
+            elif v == "personal":
+                kw["domain"] = "personal"
+                title = "🏠 *אישי*"
+            elif v == "business":
+                kw["domain"] = "business"
+                title = "💼 *עסקי*"
             elif v == "deadlines":
                 kw["due_before"] = now_ts() + 14 * 86400
                 title = "📅 *דדליינים (14 יום)*"
@@ -403,6 +411,11 @@ class Router:
                     text += "\n\n⏰ *תזכורות קרובות*\n" + "\n".join(f"• {fmt_when(r['due_at'], svc.tz)} - {short(r['text'], 50)}" for r in rem)
             if v == "waiting" and not all_t:
                 text = title + "\nאף אחד לא מחכה לך כרגע 🎉"
+            if v == "client_wait" and not all_t:
+                text = title + "\nאת לא מחכה לאף אחד כרגע 🎉"
+            if v == "personal" and not all_t:
+                text = (title + "\nאין משימות אישיות פתוחות.\n_צ'אט אישי (גן, משפחה) אפשר לסמן כך: "
+                        "*סמני את גן שקד כאישי*_")
             if v == "invoices":
                 if not all_t:
                     text = title + "\nאין חשבוניות שמחכות להוצאה 🎉"
@@ -660,6 +673,35 @@ class Router:
                 st.set_focus("task", t.id, short(t.title, 40), t.chat_jid)
                 return self._draft_reply("", st, res)
             return res.replies.append(Reply("אין צ'אט מקושר לפריט הזה."))
+        if act == "task_followup":
+            t = svc.tasks.get(a["task_id"])
+            if not t or not t.chat_jid:
+                return res.replies.append(Reply("אין צ'אט מקושר לפריט הזה."))
+            if not t.is_open:
+                return res.replies.append(Reply("הפריט כבר סגור - אין צורך בתזכורת."))
+            st.set_focus("task", t.id, short(t.title, 40), t.chat_jid)
+            return self._make_draft(t.chat_jid, views.followup_text(t), t.person_name or t.chat_name, res, task_id=t.id)
+        if act == "task_domain":
+            t = svc.tasks.get(a["task_id"])
+            if not t:
+                return res.replies.append(Reply("הפריט לא נמצא."))
+            svc.tasks.update(t.id, domain=a["domain"])
+            label = "אישי 🏠" if a["domain"] == "personal" else "עסקי 💼"
+            msg = f"✅ הועבר ל{label}."
+            if t.chat_jid:
+                msg += f"\nלסמן את כל הצ'אט *{svc.store.chat_name(t.chat_jid)}* כ{label.split()[0]}?"
+                return res.replies.append(Reply(msg + "\n1. כן, את כל הצ'אט\n2. רק את הפריט הזה", [
+                    MenuItem("כן", "chat_domain", {"chat_jid": t.chat_jid, "domain": a["domain"]}),
+                    MenuItem("לא", "noop", {})]))
+            return res.replies.append(Reply(msg))
+        if act == "chat_domain":
+            p = svc.domains.set(a["chat_jid"], domain=a["domain"], role=a.get("role"))
+            from .domains import DOMAIN_HE, ROLE_HE
+            return res.replies.append(Reply(
+                f"✅ *{svc.store.chat_name(a['chat_jid'])}*: {DOMAIN_HE[p['domain']]}"
+                + (f" · {ROLE_HE[p['role']]}" if p["role"] else "") + ". הפריטים הפתוחים עודכנו."))
+        if act == "noop":
+            return res.replies.append(Reply("👍"))
         if act == "show_chat":
             return self.show(st, {"view": "chat", "chat_jid": a["chat_jid"]}, res)
         if act == "draft_chat":
@@ -791,6 +833,19 @@ class Router:
 
     # =====================================================================================
     # drafts / approvals
+    def _chat_domain(self, name: str, word: str, res: Result) -> None:
+        from .domains import DOMAIN_HE, ROLE_HE
+        c = self._one_chat(name, res)
+        if not c:
+            return
+        role = {"ספק": "supplier", "ספקית": "supplier", "קבלן": "contractor", "נגר": "contractor", "חשמלאי": "contractor",
+                "בעל מקצוע": "contractor", "לקוח": "client", "לקוחה": "client", "לקוחות": "client", "משפחה": "family",
+                "גן": "school"}.get(word)
+        domain = "personal" if word.startswith("אישי") else ("business" if word.startswith("עסקי") else None)
+        p = self.svc.domains.set(c["jid"], domain=domain, role=role)
+        res.replies.append(Reply(f"✅ *{c['name']}*: {DOMAIN_HE[p['domain']]}" + (f" · {ROLE_HE[p['role']]}" if p["role"] else "")
+                                 + ".\nהפריטים הפתוחים מהצ'אט עודכנו, וכך גם בסיכומים מעכשיו."))
+
     def _one_chat(self, name: str, res: Result, need_send: bool = False) -> dict | None:
         svc = self.svc
         cands = svc.store.find_chat(name)

@@ -52,6 +52,11 @@ def visible_sql(col: str, default_policy: str) -> str:
     )
 
 
+# every table keyed by chat_jid that holds data derived from a chat's messages
+DERIVED_BY_CHAT = ("chat_profile", "project_chats", "plan_rounds", "design_changes", "decisions", "finance_items",
+                   "doc_meta", "personal_items")
+
+
 def chat_media_dir(media_dir: Path, chat_jid: str) -> Path:
     # must match chatDirName() in whatsapp-bridge/media.go
     return media_dir / hashlib.sha256(chat_jid.encode()).hexdigest()[:16]
@@ -179,12 +184,18 @@ class Permissions:
                 q = ",".join("?" * len(task_ids))
                 c.execute(f"DELETE FROM reminders WHERE task_id IN ({q})", task_ids)
                 c.execute(f"DELETE FROM notifications WHERE task_id IN ({q})", task_ids)
+                c.execute(f"DELETE FROM task_history WHERE task_id IN ({q})", task_ids)
             counts["tasks"] = c.execute("DELETE FROM tasks WHERE chat_jid = ? OR person_jid = ?", (jid, jid)).rowcount
             c.execute("DELETE FROM reminders WHERE chat_jid = ?", (jid,))
             c.execute("DELETE FROM notifications WHERE chat_jid = ?", (jid,))
             c.execute("DELETE FROM llm_cache WHERE chat_jids LIKE ?", (f"%{jid}%",))
             c.execute("DELETE FROM memory WHERE chat_jid = ? OR subject = ?", (jid, jid))
             counts["calendar_events"] = c.execute("DELETE FROM calendar_events WHERE chat_jid = ?", (jid,)).rowcount
+            # chief-of-staff data derived from this chat (migration 004)
+            for table in DERIVED_BY_CHAT:
+                n = c.execute(f"DELETE FROM {table} WHERE chat_jid = ?", (jid,)).rowcount
+                if n:
+                    counts[table] = n
             c.execute("DELETE FROM menus WHERE items LIKE ? OR context LIKE ?", (f"%{jid}%", f"%{jid}%"))
             c.execute(
                 "UPDATE approvals SET status = 'cancelled', decided_at = ?, error = 'chat permission changed' "
@@ -219,6 +230,8 @@ class Permissions:
                 "AND m.chat_jid = media_index.chat_jid AND m.ts < ?)",
                 (cutoff,),
             )
+            c.execute("DELETE FROM doc_meta WHERE EXISTS (SELECT 1 FROM messages m WHERE m.id = doc_meta.message_id "
+                      "AND m.chat_jid = doc_meta.chat_jid AND m.ts < ?)", (cutoff,))
             n = c.execute("DELETE FROM messages WHERE ts < ?", (cutoff,)).rowcount
         for r in rows:
             if r["local_path"]:
@@ -232,7 +245,8 @@ class Permissions:
         with self.db.tx() as c:
             for t in ("search_fts", "media_index", "tasks", "reminders", "notifications", "llm_cache", "memory",
                       "menus", "assistant_turns", "conv_state", "approvals", "messages", "assistant_messages",
-                      "digest_runs", "contacts_meta", "mock_outbox", "jobs", "calendar_events"):
+                      "digest_runs", "contacts_meta", "mock_outbox", "jobs", "calendar_events", "task_history",
+                      "projects", "meeting_notes", "shopping_list", *DERIVED_BY_CHAT):
                 c.execute(f"DELETE FROM {t}")
         if self.media_dir.exists():
             for child in self.media_dir.iterdir():
