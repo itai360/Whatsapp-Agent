@@ -33,6 +33,9 @@ DEFAULTS: dict[str, Any] = {
     "retention_days": 0,  # 0 = keep everything
     "ai_consent": False,  # no data goes to an external AI provider until True
     "ai_consent_at": 0,
+    "review_enabled": True,  # the Thursday business review
+    "review_day": 4,  # Thursday (0 = Sunday)
+    "review_time": "16:00",
     "meeting_prep_enabled": True,  # a prep page the evening before a project meeting, a nudge for a summary after
     "meeting_prep_time": "20:00",
     "snd_enabled": False,  # the link to the owner's SND app (chief/snd.py), turned on with the PIN
@@ -92,12 +95,12 @@ class Settings:
 
 
 def _validate(key: str, value: Any) -> None:
-    if key in ("digest_time", "weekly_time", "quiet_start", "quiet_end", "meeting_prep_time"):
+    if key in ("digest_time", "weekly_time", "quiet_start", "quiet_end", "meeting_prep_time", "review_time"):
         parse_hhmm(str(value))
     elif key == "digest_days":
         if not isinstance(value, list) or not all(isinstance(d, int) and 0 <= d <= 6 for d in value):
             raise ValueError("digest_days must be a list of 0-6")
-    elif key == "weekly_day":
+    elif key in ("weekly_day", "review_day"):
         if not isinstance(value, int) or not 0 <= value <= 6:
             raise ValueError("weekly_day must be 0-6")
     elif key in ("max_notifications_per_day", "notify_waiting_hours", "waiting_others_days"):
@@ -107,6 +110,6 @@ def _validate(key: str, value: Any) -> None:
         if value not in (0, 30, 60, 90):
             raise ValueError("retention_days must be 0 (all), 30, 60 or 90")
     elif key in ("digest_enabled", "weekly_enabled", "short_mode", "notifications_enabled", "ai_consent",
-                 "snd_enabled", "meeting_prep_enabled"):
+                 "snd_enabled", "meeting_prep_enabled", "review_enabled"):
         if not isinstance(value, bool):
             raise ValueError(f"{key} must be boolean")

@@ -17,7 +17,9 @@ from .calendar_events import Calendar
 from .config import Config
 from .db import Database
 from .design import Design
+from .finance import Finance
 from .knowledge import Knowledge
+from .leads import Leads
 from .meetings import Meetings
 from .domains import Domains
 from .memory import Memory
@@ -54,6 +56,8 @@ class Core:
         self.projects = Projects(self.db, self.perms, self.store, self.domains, self.tasks)
         self.design = Design(self.db, self.perms, self.store, self.projects, self.tz)
         self.knowledge = Knowledge(self.db, self.perms, self.projects)
+        self.finance = Finance(self.db, self.perms, self.store, self.projects, self.domains, self.tasks, self.tz)
+        self.leads = Leads(self.db, self.perms, self.store, self.domains, self.projects)
         self.meetings = Meetings(self.db, self.perms, self.store, self.projects, self.design, self.tasks, self.settings,
                                  self.tz)
 

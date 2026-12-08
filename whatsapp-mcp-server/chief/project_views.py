@@ -237,11 +237,10 @@ def decisions_view(svc: AgentService, pid: int | None, query: str = "") -> tuple
     return "\n".join(lines), []
 
 
-def finance_view(svc: AgentService, pid: int | None) -> tuple[str, list[MenuItem]]:
-    fin = getattr(svc, "finance", None)
-    if fin is None:
-        return "💰 כספים עוד לא זמינים.", []
-    return fin.view(pid)
+def finance_view(svc: AgentService, pid: int | None, kinds: list | None = None) -> tuple[str, list[MenuItem]]:
+    from .business_views import finance_view as fv
+
+    return fv(svc, pid, tuple(kinds) if kinds else None)
 
 
 def stage_menu(pid: int) -> tuple[str, list[MenuItem]]:

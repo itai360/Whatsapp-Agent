@@ -44,7 +44,7 @@ def _section(svc, title: str, tasks: list[Task], items: list[MenuItem], lines: l
         lines.append(f"   ➕ עוד {len(tasks) - limit}")
 
 
-def daily(svc: "AgentService", short_mode: bool | None = None) -> tuple[str, list[MenuItem]]:
+def daily(svc: AgentService, short_mode: bool | None = None) -> tuple[str, list[MenuItem]]:
     """Morning snapshot: three counts, then "to handle today", "waiting for
     you", "waiting for others" and today's meetings, then the rest."""
     if short_mode is None:
@@ -141,7 +141,7 @@ def daily(svc: "AgentService", short_mode: bool | None = None) -> tuple[str, lis
     return "\n".join(lines), items
 
 
-def weekly(svc: "AgentService") -> tuple[str, list[MenuItem]]:
+def weekly(svc: AgentService) -> tuple[str, list[MenuItem]]:
     now = local_now(svc.tz)
     week_ago = now_ts() - 7 * 86400
     db = svc.db
@@ -170,5 +170,10 @@ def weekly(svc: "AgentService") -> tuple[str, list[MenuItem]]:
     docs = svc.store.documents(since=week_ago, limit=50)
     if docs:
         lines.append(f"📎 {len(docs)} קבצים התקבלו השבוע · כתוב *מסמכים*")
+    from .business_views import week_plan_lines
+
+    plan = week_plan_lines(svc, items)
+    if plan:
+        lines += ["", "🗓️ *תכנון השבוע הקרוב*", *plan]
     lines += ["", SEP, "השב מספר לפרטים · *תפריט*"]
     return "\n".join(lines), items

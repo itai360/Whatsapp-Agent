@@ -45,13 +45,15 @@ class AgentService(Core):
         super().__init__(cfg)
         self.extractor = Extractor(self.db, self.store, self.tasks, self.perms, self.tz)
         self.extractor.calendar = self.calendar
-        self.extractor.analyzers = [self.design, self.knowledge]
+        self.extractor.analyzers = [self.design, self.knowledge, self.finance, self.leads]
         self.conv = Conversation(self.db)
         self.notifier = Notifier(self.db, self.settings, self.tasks, self.tz)
         self.notifier.calendar = self.calendar
         self.projects.notifier = self.notifier
         self.design.notifier = self.notifier
         self.meetings.notifier = self.notifier
+        self.finance.notifier = self.notifier
+        self.leads.notifier = self.notifier
         self.notifier.armed_since()  # first start: history is not "new"
         self.provider = provider or make_provider(cfg, self.db)
         self.channel = channel or make_channel(cfg, self.db, self.provider)
@@ -142,11 +144,17 @@ class AgentService(Core):
     def send_digest(self, kind: str, late_minutes: int = 0) -> SendResult:
         from . import digest
 
-        text, items = digest.daily(self) if kind == "daily" else digest.weekly(self)
+        if kind == "review":
+            from .business_views import review_view
+
+            text, items = review_view(self)
+        else:
+            text, items = digest.daily(self) if kind == "daily" else digest.weekly(self)
         if late_minutes:
             text += f"\n_(נשלח באיחור של {late_minutes} דק' - השירות לא היה זמין בזמן)_"
         with self._lock:
-            res = self.deliver([Reply(text, items, {"view": "digest" if kind == "daily" else "weekly"}, kind="digest")],
+            res = self.deliver([Reply(text, items, {"view": {"daily": "digest", "review": "review"}.get(kind, "weekly")},
+                                      kind="digest")],
                                notification=True)
         return res[0] if res else SendResult(False, error="nothing sent")
 
@@ -205,8 +213,9 @@ class AgentService(Core):
             self.projects.assign_tasks()
             try:
                 out["meetings"] = self.meetings.tick()
+                out["finance"] = self.finance.tick()
             except Exception:
-                log.exception("meeting prep failed")
+                log.exception("meeting / money reminders failed")
             self.notifier.from_tasks(st.new_urgent or [])
             self.notifier.proactive()
             out["jobs"] = self._process_jobs()

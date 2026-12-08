@@ -35,7 +35,7 @@ MAX_DIGEST_ATTEMPTS = 3
 
 
 class Scheduler:
-    def __init__(self, svc: "AgentService"):
+    def __init__(self, svc: AgentService):
         self.svc = svc
 
     def tick(self) -> dict:
@@ -46,6 +46,7 @@ class Scheduler:
             return {"killed": True}
         done["daily"] = self._digest("daily")
         done["weekly"] = self._digest("weekly")
+        done["review"] = self._digest("review")
         done["reminders"] = self._reminders()
         done["notifications"] = self._notifications()
         done["retention"] = self._retention()
@@ -59,6 +60,10 @@ class Scheduler:
             if not s.get("digest_enabled") or heb_weekday_index(now) not in s.get("digest_days"):
                 return None
             hh, mm = parse_hhmm(s.get("digest_time"))
+        elif kind == "review":
+            if not s.get("review_enabled") or heb_weekday_index(now) != s.get("review_day"):
+                return None
+            hh, mm = parse_hhmm(s.get("review_time"))
         else:
             if not s.get("weekly_enabled") or heb_weekday_index(now) != s.get("weekly_day"):
                 return None

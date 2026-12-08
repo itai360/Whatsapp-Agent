@@ -18,7 +18,7 @@ import re
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Callable
 
-from . import digest, meeting_views, views
+from . import business_views, digest, meeting_views, views
 from .channels.base import Inbound
 from .conversation import ConvState, MenuItem
 from .dates import parse_deadline, parse_when
@@ -38,7 +38,7 @@ PAGE = views.PAGE
 CHUNK = 3500
 ELEVATION_SECONDS = 15 * 60
 # phase 4+ screens live in their own modules; each lists the intents, menu actions and views it handles
-EXTENSIONS = (meeting_views,)
+EXTENSIONS = (meeting_views, business_views)
 
 STATE_CHANGING = {
     "approve", "task_done", "task_dismiss", "task_status", "perm_read", "perm_read_send", "perm_hide", "perm_never",
@@ -398,7 +398,7 @@ class Router:
             elif v == "decisions":
                 text, items = pv.decisions_view(svc, spec.get("project_id"), spec.get("q", ""))
             else:
-                text, items = pv.finance_view(svc, spec.get("project_id"))
+                text, items = pv.finance_view(svc, spec.get("project_id"), spec.get("kinds"))
             return Reply(text, items, spec, kind=v)
         for ext in EXTENSIONS:
             if v in ext.VIEWS:
@@ -704,7 +704,7 @@ class Router:
         a = item.args
         act = item.action
         if act == "view":
-            return self.show(st, {"view": a["view"]}, res)
+            return self.show(st, dict(a), res)  # a view with its arguments (e.g. the project picked from a menu)
         if act == "task":
             return self.show(st, {"view": "task", "task_id": a["task_id"]}, res)
         if act in ("task_done", "task_dismiss", "task_status"):
