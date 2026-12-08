@@ -100,3 +100,19 @@ Every table with message-derived data is keyed by `chat_jid`, filtered through `
 * Project assignment from free text is a suggestion until confirmed.
 * PDF export of meeting preparation pages is a follow-up; the page is sent as a WhatsApp message.
 * All tests run on synthetic data. Nothing was run against the real account from the development environment.
+
+## 8. Status
+
+All seven phases are implemented and tested on synthetic data (mock provider, fake model):
+
+| Phase | What | Tests |
+|---|---|---|
+| 1 | audit, this plan, pre-migration backup, migration 004 | `test_upgrade.py` |
+| 2 | domains, waiting-for both ways, task statuses / history, proactive scan with levels, morning digest | `test_proactive.py`, `test_digest.py` |
+| 3 | projects, design changes, contradictions, rounds, approvals, decisions, AutoCAD list | `test_projects.py` |
+| 4 | meeting prep, voice meeting summaries, document classification, knowledge search | `test_meetings.py` |
+| 5 | finance / procurement (migration 006), leads, Thursday review, Sunday planning | `test_finance.py` |
+| 6 | kindergarten, pickup changes, birthdays, appointments, packages, shopping list, separation | `test_personal.py` |
+| 7 | 12-screen control center, project-risk alert, owner-style follow-ups, 7 read-only studio MCP tools, feminine Hebrew (understood and spoken), docs | `test_acceptance.py` (maps the 33 acceptance scenarios of the spec to tests) |
+
+Deviations from the plan: the separate `proactive.py` module was folded into `notify.py` (one notification engine); calendar appointments for personal life are reminders from the chat text, not calendar writes; the meeting prep page is a WhatsApp message, not a PDF.

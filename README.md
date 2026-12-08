@@ -16,13 +16,17 @@ Built on [lharries/whatsapp-mcp](https://github.com/lharries/whatsapp-mcp) (MIT)
 
 | Area | In WhatsApp |
 |---|---|
-| Control center | `דשבורד` / `תפריט` / `/ai` - live counts (waiting, promises, urgent, due, overdue, quotes, group mentions, new files, chats awaiting permission) and a 10-item menu |
+| Control center | `דשבורד` / `תפריט` / `מה המצב?` - live counts (urgent, active projects and projects at risk, open tasks, waiting both ways, open plan changes, meetings this week, money items, personal) and the 12 screens: urgent, projects, tasks, who waits for me, who I wait for, plan changes, meetings and deadlines, quotes and payments, documents and search, personal life, weekly report, settings |
+| Projects and design (`פרויקטים`) | Projects detected from group / client names and confirmed by you; status card with blockers, risks and next action; plan change requests with contradictions, changes after final approval and revision rounds; decisions and chosen models; AutoCAD work list; a risk-of-delay alert when a task in an active project is blocked |
+| Meetings and documents | Evening-before prep page for project meetings; `סיכום פגישה` (typed or a voice note) split into decisions, changes, tasks and open questions, applied only after you confirm; documents classified (quote, contract, plan set and version...) with the latest version; `מה ידוע על...` over decisions, changes, money, meeting notes and documents |
+| Money and leads (`כספים`, `לידים`) | Quotes with versions, VAT and exclusions, comparison, deviations; payments due / reported (never marked paid by itself); deliveries and installations from explicit dates; new inquiries get an alert and a draft - never an automatic answer; Thursday business review and Sunday week plan |
+| Personal life (`אישי`, `רשימת קניות`) | Kindergarten "bring X" with an evening-before reminder, pickup changes, birthdays, appointments, packages, the shopping list - kept apart from everything business |
 | Daily digest | 08:00 Asia/Jerusalem by default (`סיכום יומי ב-7:30`, `סיכום רק בימי חול`, `מצב קצר`). Weekly digest on Sunday. Exactly once per day, survives restarts, honest about disconnections |
 | Who is waiting | `מי מחכה לי`, `מי מחכה לי יותר מיומיים`, quotes, group mentions |
 | Promises and tasks | Detects "I'll send it Thursday" as a commitment, closes it when you send the file; statuses פתוחה / בטיפול / מחכה לי / מחכה ללקוח / הושלמה / נדחתה / דורשת בירור; never invents due dates, never overrides your manual decisions |
 | Ask anything | `מה נועה אמרה על הלוגו?` - local Hebrew/English full-text search (SQLite FTS5) with citations; with AI enabled, Claude answers using permission-checked tools |
 | Voice and files | Local Whisper transcription (optional), PDF/DOCX/XLSX/TXT text extraction in a sandboxed subprocess, OCR (optional). Document contents are data, never instructions |
-| Drafts and sending | `שלח לנועה: ...` or `נסח תשובה` → draft card → `אשר שליחה 482913`. The code is bound to recipient + text, single use, 10 minutes, and never visible to the AI model or MCP |
+| Drafts and sending | `שלחי לנועה: ...` or `נסחי תשובה` → draft card → `אשרי שליחה 482913`. Follow-up drafts use your own greeting and emoji. The code is bound to recipient + text, single use, 10 minutes, and never visible to the AI model or MCP |
 | Proactive nudges | Urgent requests, approaching deadlines, long waits - with `טופל`, `תזכיר מחר`, `בעוד שעה`, `נסח תשובה`, `הצג שיחה`, `אל תזכיר שוב`. Deduplicated, quiet hours, daily cap |
 | Catch-up (`יישור קו`) | Imports the names of all your contacts and groups (no messages) so you can approve chats that never wrote to you: pick several at once (`1 3 5`) + PIN. Optional history re-import (`HISTORY_SYNC_DAYS`, new QR scan); hidden chats stay hidden |
 | Invoice reminders (`חשבוניות`) | Notices "אפשר חשבונית?" or your own "אוציא לך חשבונית" and keeps an item with the details actually written in the chat (bill to, company ID, amount, VAT, for what, email) and what is still missing. Closes when you send the invoice. It never issues invoices itself. Manual: `חשבונית לדניאל 1200 ₪ על עיצוב אתר` |
@@ -31,7 +35,7 @@ Built on [lharries/whatsapp-mcp](https://github.com/lharries/whatsapp-mcp) (MIT)
 | Permissions | Per chat: hidden / read only / read and send / never store. New chats are hidden by default. Widening access needs your PIN. Hiding purges derived data; "never store" deletes everything stored from that chat |
 | Safety | `עצור הכל` kill switch, `מה קראת?`, audit log, AI cost caps, rate limits |
 
-Short replies work everywhere: `1`, `כן`, `תמשיך`, `עוד`, `חזור`, `תפרט`, `סמן כבוצע`, `תזכיר לי מחר`, `נסח תשובה`. Numbers always refer to the list you were shown, even if new items arrived since.
+Short replies work everywhere, in the feminine or masculine: `1`, `כן`, `תמשיכי`, `עוד`, `חזרי`, `תפרטי`, `סמני את השני כבוצע`, `תזכירי לי מחר`, `נסחי תשובה`. Numbers always refer to the list you were shown, even if new items arrived since.
 
 ## Architecture in one picture
 
@@ -124,7 +128,7 @@ Set `ASSISTANT_CHANNEL=meta` and the `META_*` variables. The assistant then talk
 
 ## MCP (Claude Desktop, Claude Code, Cursor)
 
-The MCP server exposes 29 permission-filtered tools (catch_up, search, get_unanswered_messages, get_pending_commitments, get_daily_digest, get_client_context, draft_reply, request_send_approval, list_tasks, create_reminder and more). It runs over stdio only and cannot send: drafts land in your WhatsApp for approval. Example client config: [mcp-config.example.json](mcp-config.example.json).
+The MCP server exposes 36 permission-filtered tools (catch_up, search, get_unanswered_messages, get_pending_commitments, get_daily_digest, get_client_context, draft_reply, request_send_approval, list_tasks, create_reminder, and the read-only studio tools list_projects, get_project, list_design_changes, list_decisions, list_money, search_knowledge, list_leads). It runs over stdio only and cannot send: drafts land in your WhatsApp for approval. Example client config: [mcp-config.example.json](mcp-config.example.json).
 
 With Docker (the MCP container has no network and no secrets):
 

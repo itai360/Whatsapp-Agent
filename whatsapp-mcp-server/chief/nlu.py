@@ -153,6 +153,7 @@ rule("shop_clear", r"^(?:נקי|נקה|תנקי|תנקה|מחקי|מחק|תמח�
 rule("shop_add", r"^(?:(?:תוסיפי|תוסיף|הוסיפי|הוסף|תכניסי|תכניס|רשמי|תרשמי|תרשום)\s+(?:ל|את\s+)?" + SHOP + r"\s*:?\s*(.+)"
                  r"|(?:רשימת (?:ה)?קניות|לרשימת (?:ה)?קניות|לקניות|לקנות|קניות)\s*:\s*(.+)"
                  r"|(?:צריך לקנות|צריכה לקנות|צריכים לקנות|חסר לנו|חסר בבית|נגמר לנו|נגמרו לנו|נגמרה לנו)\s+(.+))$")
+rule("evening_time", r"^(?:תזכורות|תזכורת) (?:ה)?ערב(?: האישיות| האישית)?\s+(?:ב-?|בשעה\s+)?(\d{1,2}(?::\d{2})?)$")
 rule("shop_done", r"^(?:קניתי|קנינו|כבר קניתי|קנוי)\s*:?\s+(.+)$")
 rule("life", r"^(חבילות|תורים|ימי הולדת|ימי הולדות|מה להביא לגן|מה צריך להביא לגן|מה להביא מחר|הגן|גן|בית ומשפחה|"
              r"תזכורות אישיות|לוח אישי)$")
@@ -287,6 +288,8 @@ def parse(text: str, agent_prefix: str = "") -> Intent:
         elif name == "project_rounds":
             args["arg"] = _strip_punct(groups[0] or groups[2] or "")
             args["n"] = int(groups[1] or groups[3])
+        elif name == "evening_time":
+            args["time"] = groups[0] if ":" in groups[0] else f"{groups[0]}:00"
         elif name == "life":
             args["word"] = groups[0]
         elif name == "review_toggle":

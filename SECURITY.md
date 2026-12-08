@@ -24,7 +24,7 @@ This assistant reads private business conversations and can send WhatsApp messag
 - `read_send`: stored; can be a send target, still only with owner approval.
 - `never_store`: like hidden, and setting it deletes everything already stored from that chat (messages, media, FTS, tasks, memory, notifications).
 
-Changing a chat to hidden purges derived data. Widening access from WhatsApp (`הרשאות` → allow) requires the PIN (scrypt-hashed; 3 wrong tries cancel the action; in the self chat the PIN message is deleted for everyone after use). Policies are enforced in the bridge at ingestion and again in every read query, every MCP tool and at send time.
+Changing a chat to hidden purges derived data - including everything the chief-of-staff modules extracted from it (chat profile, project links, plan changes, revision rounds, decisions, money items, document metadata, personal items, leads, SND links). Each of these tables is keyed by `chat_jid`, read through `Permissions.vis()` and covered by `purge_chat`, `apply_retention` and `wipe_all`. Widening access from WhatsApp (`הרשאות` → allow) requires the PIN (scrypt-hashed; 3 wrong tries cancel the action; in the self chat the PIN message is deleted for everyone after use). Policies are enforced in the bridge at ingestion and again in every read query, every MCP tool and at send time.
 
 ### Sending
 
@@ -32,14 +32,22 @@ The bridge accepts only `kind=assistant` (to the owner's own chat) or `kind=appr
 
 1. A draft is created (by the owner, the rules, the AI tool `draft_message` or the MCP tool `request_send_approval`).
 2. The agent generates a 6-digit one-time code with `secrets`, stores only its hash, and shows the exact recipient, number and text to the owner.
-3. The owner replies `אשר שליחה <code>`. The router (never the AI) checks it: 10-minute expiry, single use, 3 wrong codes cancel the draft, editing supersedes it.
+3. The owner replies `אשרי שליחה <code>` (the masculine and other forms work too; all are redacted). The router (never the AI) checks it: 10-minute expiry, single use, 3 wrong codes cancel the draft, editing supersedes it.
 4. The agent re-checks the policy and signs the approval; the bridge verifies the signature and policy again, reserves the approval id (unique) and sends.
 
-The code never enters AI context or MCP output; it is redacted from stored conversation turns. A timeout is reported as "unknown", never as "sent". Rate limits: `ASSISTANT_SEND_PER_MIN` (30), `APPROVED_SEND_PER_HOUR` (20). No automatic replies are ever sent to contacts, and contacts get no indication that an AI is involved because nothing reaches them unless the owner approves a specific text.
+The code never enters AI context or MCP output; it is redacted from stored conversation turns. Feminine command words are mapped to the rule forms before matching, so an approval written in the feminine is handled by the router and never falls through to the free-question (AI) path. A timeout is reported as "unknown", never as "sent". Rate limits: `ASSISTANT_SEND_PER_MIN` (30), `APPROVED_SEND_PER_HOUR` (20). No automatic replies are ever sent to contacts, and contacts get no indication that an AI is involved because nothing reaches them unless the owner approves a specific text.
 
 Generated attachments: the only file the agent itself can create and send is a calendar `.ics` (Apple Calendar). The bridge accepts an inline `attachment` only with `kind=assistant` (the owner's own chat, never a contact, even with an approval), only `text/calendar`, at most 64 KB, a plain `*.ics` file name and content starting with `BEGIN:VCALENDAR`. Calendar suggestions never write to a calendar: Google gets a pre-filled link the owner saves, Apple gets the file. No calendar credentials are stored.
 
 Removed from upstream: the MCP tools `send_message`, `send_file`, `send_audio_message` and the `media_path` send option (arbitrary file read, upstream issue #241).
+
+### Drafts the agent prepares by itself
+
+Proactive features prepare drafts - a follow-up to someone the owner waits for (in her own style, learned locally from her outgoing private messages; nothing stored), a clarifying question after contradicting requests, a first reply to a new lead, a client version of a meeting summary. Every one of them goes through the same approval card and code; none is sent, scheduled or queued for sending by itself. Money items are never marked paid without the owner's confirmation, and nothing buys, pays or commits on her behalf.
+
+### Business and personal separation
+
+Each chat has a domain (business / personal). Personal items (kindergarten, family, appointments, packages, the shopping list) are kept in their own tables and screens and never appear in project cards, business reports, the Thursday review, client drafts or MCP output. Packages and appointments are read only from chats that are not business-linked (never from a client, supplier or project chat).
 
 ### Prompt-injection defence
 
@@ -56,6 +64,10 @@ Off until the owner enables it (`הפעל AI` + PIN, or `chief consent ai on`) a
 ### SND (the owner's studio app)
 
 Off until `SND_URL` is set and the owner connects it (`חבר SND` + PIN). The agent makes a random token, keeps it in a 0600 file under `DATA_DIR/private` (not in the database, never shown in chat, never given to the AI model; no MCP tool reads it), and shows only its SHA-256 for the owner to register in SND's database. SND stores only the hash; the token acts as one person of one studio under SND's row rules and can list projects, create and update tasks and read today's tasks and meetings - no deletes, money, clients or files. A task goes to SND only when the owner picks *📤 העבירי ל-SND* (title, due date, priority, project; permission-filtered, so a hidden chat's task cannot be sent). The background sync only reads, plus status changes of tasks already sent. `snd_links` holds ids and statuses, keyed by chat and purged with it. `נתק SND` deletes the token and gives the revoke line.
+
+### MCP studio tools
+
+The seven studio tools (`list_projects`, `get_project`, `list_design_changes`, `list_decisions`, `list_money`, `search_knowledge`, `list_leads`) are read-only and use the same permission filter. A project that is known only through a chat that is now hidden does not exist for them. Message-derived text is returned with the untrusted-content note.
 
 ### Secrets
 
@@ -91,6 +103,7 @@ The bridge uses whatsmeow (WhatsApp Web multi-device protocol). It is not an off
 - The SQLite database is not encrypted at rest (only the WhatsApp session is). Use full-disk encryption on the host.
 - Backups (`chief backup`) contain all stored data in plain form; store them encrypted.
 - Local Whisper and OCR dependencies were not exercised in tests.
+- Project names come from chat names and are owner data: a project detected from a group that was later hidden stays in the owner's WhatsApp project list (its links and derived records are purged; MCP no longer shows it).
 - A user with shell access to the host as the service user can read everything; this is a single-owner, single-host design.
 
 ## Reporting

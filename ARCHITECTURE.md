@@ -56,25 +56,33 @@ Kill switch: `KILL_SWITCH` file + `bridge_kv`; while engaged every send is refus
 `AgentService` (`service.py`) runs two loops under one lock:
 
 - **inbound** (~1s): poll the assistant channel → `Router.handle` → replies.
-- **tick** (~30s): index new messages into FTS → rule-based extraction → media processing → bridge events (edits/deletes) → MCP jobs → scheduler (digests, reminders, notifications, retention).
+- **tick** (~30s): index new messages into FTS → rule-based extraction (tasks, then the analyzers: design, knowledge, finance, leads, personal) → project suggestions → meeting / money / personal reminders → proactive scan (overdue, long waits, project risks) → MCP jobs → SND sync → media processing → scheduler (digests, review, reminders, notifications, retention).
 
 Modules:
 
 | Module | Responsibility |
 |---|---|
-| `router.py`, `nlu.py`, `dates.py` | Hebrew/English intent rules, short replies (`1`, `כן`, `תמשיך`, `עוד`, `חזור`), date expressions. The router never asks the AI for anything it can answer deterministically |
-| `conversation.py`, `views.py` | Conversation state, menus bound to the item IDs that were shown (a stale `2` never acts on a new item), chunking with `תמשיך`, command max age, approval-code redaction |
+| `router.py`, `nlu.py`, `dates.py` | Hebrew/English intent rules, short replies (`1`, `כן`, `תמשיך`, `עוד`, `חזור`), date expressions. Feminine command words ("סמני", "תפרטי", "אשרי שליחה") are mapped to the rule forms (first word only, never inside dictated text). Phase modules plug in through `EXTENSIONS` (meeting, business, personal views: INTENTS / ACTIONS / VIEWS). The router never asks the AI for anything it can answer deterministically |
+| `conversation.py`, `views.py` | Conversation state, menus bound to the item IDs that were shown (a stale `2` never acts on a new item), chunking with `תמשיך`, command max age, approval-code redaction; the 12-screen control center with live counts |
 | `store.py`, `permissions.py` | Permission-filtered read access to messages/chats (every query joins `chat_policy`); policy changes, PIN-gated widening, purge of derived data on hide, full deletion on never-store, retention |
 | `extraction.py`, `tasks.py` | Requests, promises, deadlines, quotes, mentions, documents → `tasks` (open, in_progress, waiting_on_me, waiting_on_client, done, dismissed, needs_clarification). Deduplicated per chat/kind/title; due dates only when stated; `manual_lock` keeps owner decisions; closed by the owner's later reply/file |
 | `search.py` | FTS5 (trigram) with Hebrew prefix/stop-word handling, citations (chat, sender, time, message id) |
 | `digest.py`, `scheduler.py` | Daily/weekly digests, exactly once via `digest_runs (kind, local_date)`, late catch-up window, DST-safe wall-clock targets |
-| `notify.py` | Proactive nudges with dedupe, quiet hours, mutes, daily cap, arming after first run |
+| `notify.py` | One notification engine for every alert (levels critical / high / normal / low), dedupe, quiet hours, mutes, daily cap, arming after first run, numbered follow-up items; proactive scan: broken promises, long waits, overdue commitments, blocked tasks in active projects (risk of delay) |
 | `approvals.py` | Draft cards, 6-digit one-time codes (hashed, 10 min, 3 wrong attempts lock), HMAC signing shared with the bridge, re-check of policy at send time, supersede on edit |
 | `media.py`, `extract_worker.py` | Downloads via the bridge, text extraction in a separate `python -I` process with CPU/memory limits and timeout, optional local Whisper and Tesseract |
 | `memory.py` | preference / fact / inference memories, listable and deletable |
+| `domains.py` | Per-chat domain (business / personal) and role (client, supplier, contractor, family, school, friend), guessed from the name, confirmed by the owner; every list, digest, report and search scope uses it |
+| `projects.py`, `project_views.py` | Projects detected from group / client names (suggested, then confirmed), many chats per project, a supplier on several projects matched per message by keywords (otherwise unassigned), status card with blockers, risks and next action |
+| `design.py` | Plan change requests (space, plan set, item, requester, wording), contradictions, changes after final approval, revision rounds per plan delivery, contract round limits as a suspicion, decisions / selections with supersede, AutoCAD list |
+| `meetings.py`, `meeting_views.py` | Evening-before prep pages for project meetings, a nudge after, meeting summaries (typed or voice) split into decisions / changes / tasks / questions, applied only after confirmation, client version as a draft |
+| `knowledge.py` | Document classification (quote, invoice, contract, spec, render, plan + plan set + version from the file name), latest version, structured search over decisions, changes, money, meeting notes and documents |
+| `finance.py`, `leads.py`, `business_views.py` | Quotes (versions, VAT 18%, exclusions, deviation > 10%), payments due / reported (never marked paid by itself), orders, deliveries, installations; first-contact leads with a draft (never an automatic answer); Thursday review; Sunday week plan |
+| `personal.py`, `personal_views.py` | Kindergarten "bring" items, pickup changes, birthdays, appointments, small payments and packages from personal / non-business chats, evening-before and morning-of reminders from explicit days only; the shopping list |
+| `style.py` | The owner's writing style (greeting, emoji, length) learned locally from her own private outgoing messages, used by follow-up drafts; nothing stored |
 | `snd.py` | Optional link to the owner's SND app over its private `/api/agent/*` API: send a chosen task to a project (once, `external_ref`), two-way done sync, today's SND tasks and meetings in the digest and the `SND` view, meeting reminders. PIN to connect; token in a 0600 file, only its hash leaves |
 | `llm.py`, `agent.py` | Swappable provider (Anthropic default, fake for tests), consent/credential/budget gate, tool-using agent with narrow permission-filtered tools |
-| `core.py`, `mcp_tools.py` | Secret-free core shared with the MCP server; 29 MCP tools |
+| `core.py`, `mcp_tools.py` | Secret-free core shared with the MCP server; 36 MCP tools |
 | `audit.py`, `settings.py`, `db.py`, `migrations/` | Audit log, runtime settings changed from chat, migrations |
 
 ### AI agent
@@ -83,7 +91,7 @@ Off by default. `LLMGate` allows a call only if the owner enabled AI (PIN-confir
 
 ### MCP server
 
-`main.py` registers 29 tools (`list_messages`, `list_chats`, `get_chat`, `get_message_context`, `get_direct_chat_by_contact`, `get_contact_chats`, `get_last_interaction`, `allowed_chats`, `activity`, `catch_up`, `search`, `search_contacts`, `group_members`, `documents`, `get_media`, `get_unanswered_messages`, `get_pending_commitments`, `get_upcoming_deadlines`, `get_daily_digest`, `get_weekly_digest`, `get_client_context`, `get_conversation_summary`, `draft_reply`, `request_send_approval`, `list_tasks`, `update_task_status`, `create_reminder`, `update_reminder`, `get_assistant_settings`). Each call goes through `ChiefTools.call`: kill switch, rate limit, audit (argument shapes only), permission filter. Write actions are limited to tasks/reminders and *requesting* approval: `request_send_approval` queues a `draft` job; the agent service turns it into a draft card in the owner's WhatsApp. The MCP process has no approval key and no bridge token, so it cannot send even if fully compromised.
+`main.py` registers 36 tools (`list_messages`, `list_chats`, `get_chat`, `get_message_context`, `get_direct_chat_by_contact`, `get_contact_chats`, `get_last_interaction`, `allowed_chats`, `activity`, `catch_up`, `search`, `search_contacts`, `group_members`, `documents`, `get_media`, `get_unanswered_messages`, `get_pending_commitments`, `get_upcoming_deadlines`, `get_daily_digest`, `get_weekly_digest`, `get_client_context`, `get_conversation_summary`, `draft_reply`, `request_send_approval`, `list_tasks`, `update_task_status`, `create_reminder`, `update_reminder`, `get_assistant_settings`, and the read-only studio tools `list_projects`, `get_project`, `list_design_changes`, `list_decisions`, `list_money`, `search_knowledge`, `list_leads`). A project known only through a hidden chat does not exist for MCP; personal-life records are not exposed. Each call goes through `ChiefTools.call`: kill switch, rate limit, audit (argument shapes only), permission filter. Write actions are limited to tasks/reminders and *requesting* approval: `request_send_approval` queues a `draft` job; the agent service turns it into a draft card in the owner's WhatsApp. The MCP process has no approval key and no bridge token, so it cannot send even if fully compromised.
 
 ## Database
 
@@ -91,7 +99,9 @@ Bridge-owned (created by both sides, compatible in either order): `chats`, `mess
 
 Agent-owned (`chief/migrations/002_agent.sql`): `kv`, `settings`, `audit_log`, `contacts_meta`, `search_fts`, `media_index`, `tasks`, `reminders`, `digest_runs`, `notifications`, `mutes`, `approvals`, `conv_state`, `menus`, `assistant_turns`, `processed_inbound`, `memory`, `llm_usage`, `llm_cache`, `jobs`, `mock_outbox`.
 
-Derived data (FTS, tasks, media text, memory, notifications) is keyed by chat so that hiding or deleting a chat removes it.
+Chief-of-staff tables (`004_chief_of_staff.sql`, `005_snd.sql`, `006_finance_leads.sql`): `task_history`, `chat_profile`, `projects`, `project_chats`, `plan_rounds`, `design_changes`, `decisions`, `finance_items`, `doc_meta`, `personal_items`, `shopping_list` (the owner's own, no chat), `meeting_notes` (the owner's own), `snd_links`, `leads`. A backup of the database file is written before any pending migration runs.
+
+Derived data (FTS, tasks, media text, memory, notifications, and every chief-of-staff table except the owner's own `shopping_list` / `meeting_notes`) is keyed by `chat_jid`, read through `Permissions.vis()` and removed in `purge_chat` / `wipe_all`. Meeting-derived decisions and changes use the reserved key `owner:notes`, which is always visible to the owner.
 
 ## Time
 

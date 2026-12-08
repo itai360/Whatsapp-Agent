@@ -149,3 +149,10 @@ def test_shopping_list(make_svc):
     assert "נוקתה" in h.say("נקי את רשימת הקניות")
     assert not h.svc.personal.shop_list(include_done=True)
     assert "תזכורת" in h.say("תזכיר לי לקנות חלב מחר ב-10") or h.svc.db.query("SELECT 1 FROM reminders")
+
+
+def test_evening_reminder_time_from_chat(make_svc):
+    h = _svc(make_svc)
+    assert "20:30" in h.say("תזכורות ערב ב-20:30")
+    assert h.svc.settings.get("personal_evening_time") == "20:30"
+    assert "לא תקינה" in h.say("תזכורות ערב ב-27")

@@ -14,7 +14,7 @@ if TYPE_CHECKING:  # pragma: no cover
     from .router import Router
     from .service import AgentService
 
-INTENTS = ("shop_add", "shop_list", "shop_done", "shop_clear", "life")
+INTENTS = ("shop_add", "shop_list", "shop_done", "shop_clear", "life", "evening_time")
 ACTIONS = ("shop_toggle", "shop_clear_done", "pitem", "pitem_done")
 VIEWS = ("shopping", "life", "pitem")
 LIFE_KINDS = {"חבילות": ("package",), "תורים": ("appointment",), "ימי הולדת": ("birthday",), "ימי הולדות": ("birthday",),
@@ -97,6 +97,12 @@ def intent(r: Router, n: str, a: dict, st, res, inb) -> None:
 
     svc = r.svc
     p = svc.personal
+    if n == "evening_time":
+        try:
+            svc.settings.set("personal_evening_time", a["time"])
+        except ValueError:
+            return res.replies.append(Reply("השעה לא תקינה. למשל: *תזכורות ערב ב-20:30*"))
+        return res.replies.append(Reply(f"🌙 תזכורות הערב (גן, ימי הולדת, תורים) יגיעו מעכשיו ב-{a['time']}."))
     if n == "shop_add":
         added = p.shop_add(_shop_text(a.get("arg", ""), getattr(inb, "text", "") or ""))
         if not added:
