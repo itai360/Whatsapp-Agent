@@ -21,7 +21,6 @@ from .timeutil import (
     heb_weekday_index,
     local_now,
     now_ts,
-    start_of_local_day,
     to_local,
 )
 
@@ -33,17 +32,19 @@ PERM_PAGE = 10
 SEP = "───────────"
 PRIO_ICON = {"urgent": " 🔥", "high": " ❗", "normal": "", "low": ""}
 
-MAIN_MENU = [
-    ("📰 מה חדש היום", "digest"),
-    ("⏳ מי מחכה לי", "waiting"),
-    ("✅ משימות והבטחות", "tasks"),
-    ("📅 דדליינים ותזכורות", "deadlines"),
-    ("🧾 חשבוניות להוצאה", "invoices"),
-    ("📆 אירועים ללו\"ז", "events"),
-    ("🔎 חיפוש ושאלות", "search_help"),
-    ("📎 מסמכים וקבצים", "documents"),
-    ("✍️ טיוטות ושליחה", "drafts"),
-    ("⚙️ הגדרות והרשאות", "settings"),
+MAIN_MENU = [  # the 12 screens of the control center; each one continues with its own numbered items
+    ("🔴 דורש טיפול עכשיו", {"view": "tasks", "urgent": True}),
+    ("🏠 הפרויקטים שלי", {"view": "projects"}),
+    ("✅ משימות והתחייבויות", {"view": "tasks"}),
+    ("💬 מי מחכה לי?", {"view": "waiting"}),
+    ("⏳ למי אני מחכה?", {"view": "client_wait"}),
+    ("📐 שינויים בתוכניות", {"view": "changes"}),
+    ("📅 פגישות ודדליינים", {"view": "agenda"}),
+    ("💰 הצעות מחיר ותשלומים", {"view": "finance"}),
+    ("📎 מסמכים וחיפוש", {"view": "documents"}),
+    ("🌿 החיים האישיים", {"view": "personal"}),
+    ("📊 דוח שבועי", {"view": "review"}),
+    ("⚙️ הגדרות", {"view": "settings"}),
 ]
 
 
@@ -65,38 +66,95 @@ def connection_line(svc: "AgentService") -> str:
     return f"🔴 לא מחובר{when}" + (f" ({labels[state]})" if state in labels else "") + " - ייתכן שחסרות הודעות"
 
 
+def dashboard_counts(svc: "AgentService") -> dict[str, int]:
+    """Live numbers for the control center, from permission-filtered records only."""
+    now = now_ts()
+    c = svc.tasks.counts(domain="business")
+    vis = svc.perms.vis
+    active = svc.db.scalar("SELECT COUNT(1) FROM projects WHERE status = 'active'", (), 0)
+    tvis = f"(t.chat_jid IS NULL OR t.chat_jid = '' OR {vis('t.chat_jid')})"
+    at_risk = svc.db.scalar(
+        f"SELECT COUNT(DISTINCT t.project_id) FROM tasks t JOIN projects p ON p.id = t.project_id "
+        f"WHERE p.status = 'active' AND {tvis} AND t.status NOT IN ('done','dismissed','cancelled') "
+        f"AND (t.status = 'blocked' OR (t.due_at IS NOT NULL AND t.due_at < ?))", (now,), 0)
+    changes = svc.db.scalar(
+        f"SELECT COUNT(1) FROM design_changes d WHERE d.status IN ('requested','approved','needs_clarification') "
+        f"AND {vis('d.chat_jid')}", (), 0)
+    meetings = 0
+    if getattr(svc, "calendar", None):
+        meetings = len([e for e in svc.calendar.upcoming(days=7) if e["status"] == "added" and e["start_ts"] >= now - 3600])
+    payments = svc.db.scalar(
+        f"SELECT COUNT(1) FROM finance_items f WHERE f.status = 'open' AND f.excluded = 0 "
+        f"AND f.kind IN ('payment_due','order','delivery','installation') AND {vis('f.chat_jid')}", (), 0)
+    personal = svc.tasks.counts(domain="personal")["all_open"]
+    if getattr(svc, "personal", None):
+        personal += len(svc.personal.items())
+    return {"urgent": max(c["urgent"], 0) + c["overdue"], "projects": active, "at_risk": at_risk,
+            "open": c["all_open"], "waiting_on_me": c["waiting_on_me"], "waiting_others": c["waiting_others"],
+            "changes": changes, "meetings": meetings, "payments": payments, "personal": personal,
+            "overdue": c["overdue"], "invoices": c.get("invoices", 0)}
+
+
 def dashboard(svc: "AgentService") -> tuple[str, list[MenuItem]]:
-    c = svc.tasks.counts()
+    n = dashboard_counts(svc)
     now = local_now(svc.tz)
-    day0 = start_of_local_day(svc.tz)
-    files_today = len(svc.store.documents(since=day0, limit=50))
-    mentions = svc.db.scalar(
-        f"SELECT COUNT(1) FROM messages m WHERE m.mentions_me = 1 AND m.ts >= ? AND {svc.perms.vis('m.chat_jid')}",
-        (day0 - 86400,), 0)
-    old_waiting = len(svc.tasks.list(kinds=("followup", "quote"), waiting_longer_than=2 * 86400))
     lines = [
-        f"🤖 *מרכז שליטה* · יום {HEB_WEEKDAYS[heb_weekday_index(now)]} {now:%d/%m %H:%M}",
+        f"🤖 *מרכז השליטה שלך* · יום {HEB_WEEKDAYS[heb_weekday_index(now)]} {now:%d/%m %H:%M}",
         connection_line(svc),
         "",
-        f"⏳ מחכים לך: *{c['waiting_on_me']}*" + (f" ({old_waiting} יותר מיומיים)" if old_waiting else ""),
-        f"🤝 הבטחות פתוחות: *{c['commitments']}*",
-        f"🔥 דחוף: *{c['urgent']}* · 📅 יעד ב-3 ימים: *{c['due_soon']}*" + (f" · ⚠️ באיחור: *{c['overdue']}*" if c["overdue"] else ""),
-        f"💰 הצעות מחיר: *{c['quotes']}* · 👥 אזכורים בקבוצות: *{mentions}*",
-        f"📎 קבצים חדשים היום: *{files_today}*",
+        f"🔴 דורש טיפול דחוף: *{n['urgent']}*" + (f" (באיחור: {n['overdue']})" if n["overdue"] else ""),
+        f"🏠 פרויקטים פעילים: *{n['projects']}*" + (f" · ⚠️ בסיכון לעיכוב: *{n['at_risk']}*" if n["at_risk"] else ""),
+        f"📋 משימות פתוחות: *{n['open']}*",
+        f"💬 מחכים לך: *{n['waiting_on_me']}* · ⏳ את מחכה ל: *{n['waiting_others']}*",
+        f"📐 שינויים פתוחים בתוכניות: *{n['changes']}*",
+        f"📅 פגישות השבוע: *{n['meetings']}* · 💰 תשלומים ואספקות למעקב: *{n['payments']}*",
+        f"🌿 אישי: *{n['personal']}*",
     ]
     ev = svc.calendar.count_suggested() if getattr(svc, "calendar", None) else 0
-    if c.get("invoices") or ev:
-        lines.append(f"🧾 חשבוניות להוצאה: *{c.get('invoices', 0)}* · 📆 אירועים להכנסה ללו\"ז: *{ev}*")
+    if n["invoices"] or ev:
+        lines.append(f"🧾 חשבוניות להוצאה: *{n['invoices']}* · 📆 אירועים להכנסה ללו\"ז: *{ev}*")
     pending = svc.approvals.pending()
     if pending:
-        lines.append(f"✍️ טיוטה ממתינה לאישור ל{pending.recipient_name or pending.recipient_jid}")
+        lines.append(f"✍️ טיוטה ממתינה לאישור ל{pending.recipient_name or pending.recipient_jid} · *טיוטות*")
     new_chats = svc.perms.count_new_chats()
     if new_chats:
         lines.append(f"🆕 צ'אטים ממתינים להרשאה: *{new_chats}*")
     if not svc.llm.status()[0]:
         lines.append("🧠 מצב AI: כבוי (עובד מקומית)")
-    lines += ["", *[f"{i}. {label}" for i, (label, _) in enumerate(MAIN_MENU, 1)], "", "השב מספר, או כתוב בחופשיות."]
-    items = [MenuItem(label, "view", {"view": view}) for label, view in MAIN_MENU]
+    extra = ([("🧾 חשבוניות להוצאה", {"view": "invoices"})] if n["invoices"] else []) + \
+            ([("📆 אירועים ללו\"ז", {"view": "events"})] if ev else []) + \
+            ([("✍️ טיוטות ושליחה", {"view": "drafts"})] if pending else [])
+    menu = MAIN_MENU + extra  # the 12 screens, plus what is waiting right now
+    lines += ["", "מה תרצי לפתוח?", *[f"{i}. {label}" for i, (label, _) in enumerate(menu, 1)], "",
+              "השיבי מספר, או כתבי בחופשיות (גם בהקלטה)."]
+    items = [MenuItem(label, "view", dict(spec)) for label, spec in menu]
+    return "\n".join(lines), items
+
+
+def agenda_view(svc: "AgentService") -> tuple[str, list[MenuItem]]:
+    """Meetings this week, deadlines in the next 14 days and upcoming reminders, on one screen."""
+    now = now_ts()
+    lines, items = ["📅 *פגישות ודדליינים*"], []
+    if getattr(svc, "calendar", None):
+        evs = [e for e in svc.calendar.upcoming(days=7) if e["status"] == "added" and e["start_ts"] >= now - 3600]
+        if evs:
+            lines += ["", f"*📆 פגישות השבוע ({len(evs)})*"]
+            lines += [f"• {fmt_when(e['start_ts'], svc.tz)} - {short(e['title'], 50)}" for e in evs[:6]]
+    due = svc.tasks.list(due_before=now + 14 * 86400, limit=30)
+    if due:
+        lines += ["", f"*⏰ דדליינים ב-14 הימים הקרובים ({len(due)})*"]
+        for t in due[:PAGE]:
+            items.append(MenuItem(short(t.title, 24), "task", {"task_id": t.id}, ver=t.updated_at))
+            lines.append(task_line(t, svc, len(items)))
+    rem = svc.reminders.upcoming(5)
+    if rem:
+        lines += ["", "*🔔 תזכורות קרובות*", *[f"• {fmt_when(r['due_at'], svc.tz)} - {short(r['text'], 50)}" for r in rem]]
+    if len(lines) == 1:
+        lines.append("אין פגישות או דדליינים קרובים 🌿")
+    lines.append(SEP)
+    for label, spec in (("📆 אירועים להכנסה ללו\"ז", {"view": "events"}), ("📅 כל הדדליינים", {"view": "deadlines"})):
+        items.append(MenuItem(label, "view", spec))
+        lines.append(f"{len(items)}. {label}")
     return "\n".join(lines), items
 
 
@@ -177,13 +235,19 @@ def task_list(svc: "AgentService", title: str, tasks: list[Task], total: int | N
     return "\n".join(lines), items
 
 
-def followup_text(t: Task) -> str:
-    """A ready follow-up for something the owner is waiting for. Only words
-    from the chat - no dates, prices or promises the owner did not write."""
+def followup_text(t: Task, style: dict | None = None) -> str:
+    """A ready follow-up for something the owner is waiting for, in her own style (greeting, emoji, length -
+    chief/style.py). Only words from the chat - no dates, prices or promises the owner did not write."""
+    st = style or {}
+    greet = st.get("greeting") or "היי"
+    emoji = st.get("emoji", "🙏")
     first = (t.person_name or "").split(" ")[0] if t.person_name and not t.chat_jid.endswith("@g.us") else ""
-    hello = f"היי {first}," if first and not first[0].isdigit() else "היי,"
+    hello = f"{greet} {first}," if first and not first[0].isdigit() else f"{greet},"
     what = short(t.quote, 90) if t.quote else short(t.title, 90)
-    return f"{hello} רק מזכירה לגבי \"{what}\" 🙏\nאשמח לעדכון כשאפשר."
+    tail = f" {emoji}" if emoji else ""
+    if st.get("short"):
+        return f"{hello} מה לגבי \"{what}\"?{tail}"
+    return f"{hello} רק מזכירה לגבי \"{what}\"{tail}\nאשמח לעדכון כשאפשר."
 
 
 def task_detail(svc: "AgentService", t: Task) -> tuple[str, list[MenuItem]]:

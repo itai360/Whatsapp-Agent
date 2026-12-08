@@ -475,6 +475,117 @@ class ChiefTools:
         }
 
 
+    # -- studio records (read only, permission filtered; personal life stays in WhatsApp) -------------------
+    def _visible_projects(self, statuses=("active", "suggested", "paused")) -> list[dict]:
+        """A project shows when one of its chats is readable, or when it was opened by the owner (by hand, from a
+        lead or a meeting) and has no chat. A project detected from a chat that is now hidden (hiding purges the
+        link) does not exist for MCP."""
+        c = self.core
+        out = []
+        for p in c.projects.list(statuses=statuses):
+            linked = c.db.scalar("SELECT COUNT(1) FROM project_chats WHERE project_id = ? AND status != 'rejected'",
+                                 (p["id"],), 0)
+            if c.projects.chats(p["id"]) or (not linked and p["origin"] != "auto"):
+                out.append(p)
+        return out
+
+    def _project(self, project: str | int | None) -> dict | None:
+        if project in (None, ""):
+            return None
+        visible = {p["id"]: p for p in self._visible_projects(("active", "suggested", "paused", "done"))}
+        if str(project).isdigit() and int(project) in visible:
+            return visible[int(project)]
+        found = [p for p in self.core.projects.find(str(project), ("active", "suggested", "paused", "done"))
+                 if p["id"] in visible]
+        if len(found) == 1:
+            return found[0]
+        if len(found) > 1:
+            raise ToolError("ambiguous project, candidates: " + ", ".join(f"{p['name']} (#{p['id']})" for p in found[:8]))
+        raise ToolError("project not found")
+
+    def _p(self, p: dict) -> dict:
+        return {"id": p["id"], "name": p["name"], "client": p["client_name"], "status": p["status"],
+                "stage": p["stage"] or None, "address": p["address"] or None}
+
+    def _row(self, r: dict, time_cols=("ts", "requested_at", "due_at", "created_at", "updated_at")) -> dict:
+        out = {}
+        for k, v in r.items():
+            if k in ("keywords", "origin") or v in (None, ""):
+                continue
+            if k in time_cols:
+                v = _iso(v, self.core.tz)
+            elif isinstance(v, str):
+                v = v[:MAX_TEXT]
+            out[k] = v
+        return out
+
+    def t_list_projects(self, include_suggested: bool = True) -> dict:
+        sts = ("active", "suggested", "paused") if include_suggested else ("active",)
+        out = []
+        for p in self._visible_projects(sts):
+            d = self.core.projects.card_data(p["id"])
+            out.append({**self._p(p), "open_tasks": len(d["tasks"]), "waiting_on_others": len(d["waiting"]),
+                        "blocked": len(d["blocked"]), "overdue": len(d["overdue"]), "open_changes": len(d["changes"]),
+                        "pending_decisions": len(d["decisions_pending"]), "open_money_items": len(d["finance"])})
+        return {"projects": out, "note": "Suggested projects are guesses awaiting the owner's confirmation."}
+
+    def t_get_project(self, project: str) -> dict:
+        p = self._project(project)
+        d = self.core.projects.card_data(p["id"])
+        chats = [{"jid": j, "name": self.core.store.chat_name(j)} for j in d["chats"]]
+        return {"note": UNTRUSTED, "project": self._p(p), "chats": chats,
+                "tasks": [self._task(t) for t in d["tasks"][:40]],
+                "waiting_on_others": [self._task(t) for t in d["waiting"][:20]],
+                "blocked": [t.id for t in d["blocked"]], "overdue": [t.id for t in d["overdue"]],
+                "design_changes": [self._row(r) for r in d["changes"][:40]],
+                "decisions": [self._row(r) for r in d["decisions"][:20]],
+                "decisions_pending": [self._row(r) for r in d["decisions_pending"][:20]],
+                "revision_rounds": len(d["rounds"]), "max_revision_rounds": p.get("max_revision_rounds"),
+                "money": [self._row(r) for r in d["finance"][:30]],
+                "last_message": _iso(d["last_msg"], self.core.tz)}
+
+    def t_list_design_changes(self, project: str | None = None, status: str | None = None, limit: int = 50) -> dict:
+        p = self._project(project)
+        sts = (status,) if status in ("requested", "approved", "done", "needs_clarification", "superseded",
+                                      "rejected") else ("requested", "approved", "needs_clarification")
+        rows = self.core.design.changes(p["id"] if p else None, statuses=sts, limit=_lim(limit, 50))
+        if not p:
+            allowed = {x["id"] for x in self._visible_projects(("active", "suggested", "paused", "done"))}
+            rows = [r for r in rows if not r["project_id"] or r["project_id"] in allowed]
+        return {"note": UNTRUSTED, "changes": [self._row(r) for r in rows],
+                "legend": "after_approval=1: requested after the plan was approved; contradicts_id: an opposite "
+                          "request on the same item; scope_risk is a suspicion, never a confirmed breach."}
+
+    def t_list_decisions(self, project: str | None = None, query: str | None = None, limit: int = 30) -> dict:
+        p = self._project(project)
+        rows = self.core.design.decisions(p["id"] if p else None, query=(query or "")[:100], limit=_lim(limit, 30))
+        return {"note": UNTRUSTED, "decisions": [self._row(r) for r in rows],
+                "legend": "status pending = not yet confirmed by the client or the owner."}
+
+    def t_list_money(self, project: str | None = None, kind: str | None = None, include_closed: bool = False,
+                     limit: int = 50) -> dict:
+        p = self._project(project)
+        kinds = (kind,) if kind in ("quote_in", "quote_out", "payment_due", "payment_reported", "order", "delivery",
+                                    "installation") else None
+        sts = ("open", "done") if include_closed else ("open",)
+        rows = self.core.finance.items(p["id"] if p else None, kinds=kinds, statuses=sts, limit=_lim(limit, 50))
+        return {"note": UNTRUSTED, "items": [self._row(r) for r in rows],
+                "legend": "amounts are as written in the chat; vat plus = before VAT (18%), incl = including VAT. "
+                          "Nothing is marked paid without the owner's confirmation."}
+
+    def t_search_knowledge(self, query: str, project: str | None = None, limit: int = 12) -> dict:
+        if not (query or "").strip():
+            raise ToolError("query is required")
+        p = self._project(project)
+        hits = self.core.knowledge.search(query[:200], p["id"] if p else None, limit=_lim(limit, 12))
+        return {"note": UNTRUSTED, "results": [self._row(h) for h in hits]}
+
+    def t_list_leads(self, limit: int = 30) -> dict:
+        rows = self.core.leads.list(statuses=("new", "contacted", "meeting", "proposal"))[:_lim(limit, 30)]
+        return {"note": UNTRUSTED, "leads": [self._row(r) for r in rows],
+                "legend": "A lead never gets an automatic answer; replies are drafted for the owner's approval."}
+
+
 def _conn_summary(st: dict) -> dict:
     return {"connected": bool(st.get("connected")), "state": st.get("connection_state") or "unknown",
             "history_sync_last_at": st.get("history_sync_last_at") or None, "kill_switch": bool(st.get("kill_switch"))}

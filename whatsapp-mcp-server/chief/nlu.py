@@ -78,7 +78,7 @@ def rule(name: str, pattern: str):
 
 
 # --- exact control words first ----------------------------------------------------
-rule("menu", r"^(?:דשבורד|דאשבורד|תפריט|תפריט ראשי|/ai|ai|מרכז שליטה|בית|home|menu|dashboard|/start|start|היי|הי|שלום|hi|hello)$")
+rule("menu", r"^(?:דשבורד|דאשבורד|תפריט|תפריט ראשי|מה המצב|מה המצב שלי|מה קורה|תמונת מצב|/ai|ai|מרכז שליטה|בית|home|menu|dashboard|/start|start|היי|הי|שלום|hi|hello)$")
 rule("help", r"^(?:עזרה|help|/help|\?|מה אתה יודע לעשות|פקודות|commands)$")
 rule("kill", r"^(?:עצור הכל|עצור הכול|מצב חירום|חירום|stop all|kill|panic|/panic)$")
 rule("cancel", r"^(?:בטל|ביטול|cancel|לא לשלוח|אל תשלח|תבטל)$")

@@ -86,7 +86,9 @@ def test_mcp_over_stdio():
                             "documents", "get_media", "get_unanswered_messages", "get_pending_commitments",
                             "get_upcoming_deadlines", "get_daily_digest", "get_weekly_digest", "get_client_context",
                             "get_conversation_summary", "draft_reply", "request_send_approval", "list_tasks",
-                            "update_task_status", "create_reminder", "update_reminder", "get_assistant_settings"}
+                            "update_task_status", "create_reminder", "update_reminder", "get_assistant_settings",
+                            "list_projects", "get_project", "list_design_changes", "list_decisions", "list_money",
+                            "search_knowledge", "list_leads"}
                 assert required <= names
                 assert not names & {"send_message", "send_file", "send_audio_message", "download_media"}
                 res = await s.call_tool("search", {"query": "לוגו"})

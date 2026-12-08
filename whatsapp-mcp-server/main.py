@@ -240,6 +240,52 @@ def get_assistant_settings() -> Any:
     return _call("get_assistant_settings")
 
 
+@mcp.tool(annotations=RO)
+def list_projects(include_suggested: bool = True) -> Any:
+    """The studio's projects with open tasks, waiting items, blocked / overdue counts, open plan changes, pending
+    decisions and open money items."""
+    return _call("list_projects", include_suggested=include_suggested)
+
+
+@mcp.tool(annotations=RO)
+def get_project(project: str) -> Any:
+    """A project's status card (by name or id): chats, tasks, who we wait for, plan changes, decisions,
+    revision rounds and money items."""
+    return _call("get_project", project=project)
+
+
+@mcp.tool(annotations=RO)
+def list_design_changes(project: str | None = None, status: str | None = None, limit: int = 50) -> Any:
+    """Plan change requests (space, item, requester, wording), contradictions and changes after approval."""
+    return _call("list_design_changes", project=project, status=status, limit=limit)
+
+
+@mcp.tool(annotations=RO)
+def list_decisions(project: str | None = None, query: str | None = None, limit: int = 30) -> Any:
+    """Decisions and selections (models, materials) with who decided and when."""
+    return _call("list_decisions", project=project, query=query, limit=limit)
+
+
+@mcp.tool(annotations=RO)
+def list_money(project: str | None = None, kind: str | None = None, include_closed: bool = False,
+               limit: int = 50) -> Any:
+    """Quotes (versions), payments due / reported, orders, deliveries and installations.
+    kind: quote_in | quote_out | payment_due | payment_reported | order | delivery | installation."""
+    return _call("list_money", project=project, kind=kind, include_closed=include_closed, limit=limit)
+
+
+@mcp.tool(annotations=RO)
+def search_knowledge(query: str, project: str | None = None, limit: int = 12) -> Any:
+    """Search decisions, plan changes, money items, meeting summaries and classified documents, with sources."""
+    return _call("search_knowledge", query=query, project=project, limit=limit)
+
+
+@mcp.tool(annotations=RO)
+def list_leads(limit: int = 30) -> Any:
+    """New business inquiries and their status (never answered automatically)."""
+    return _call("list_leads", limit=limit)
+
+
 def main() -> None:
     tools()  # open the database before the first request (fails fast on bad config)
     mcp.run(transport="stdio")

@@ -475,6 +475,9 @@ class Router:
                     text = title + "\nאין חשבוניות שמחכות להוצאה 🎉"
                 text += "\n_אני מזהה בקשות לחשבונית בצ'אטים המורשים. להוספה ידנית: *חשבונית לדניאל 1200 ₪ על עיצוב אתר*_"
             return Reply(text, items, spec)
+        if v == "agenda":
+            text, items = views.agenda_view(svc)
+            return Reply(text, items, spec)
         if v == "events":
             text, items = views.events_view(svc, offset=off, page=PAGE)
             return Reply(text, items, spec)
@@ -734,7 +737,11 @@ class Router:
             if not t.is_open:
                 return res.replies.append(Reply("הפריט כבר סגור - אין צורך בתזכורת."))
             st.set_focus("task", t.id, short(t.title, 40), t.chat_jid)
-            return self._make_draft(t.chat_jid, views.followup_text(t), t.person_name or t.chat_name, res, task_id=t.id)
+            from .style import learn
+
+            mine = learn(svc.db, svc.perms, exclude=svc._own_ids())
+            return self._make_draft(t.chat_jid, views.followup_text(t, mine), t.person_name or t.chat_name, res,
+                                    task_id=t.id)
         if act == "task_domain":
             t = svc.tasks.get(a["task_id"])
             if not t:

@@ -161,6 +161,41 @@ class Notifier:
                      + (f"\n\"{short(t.quote, 120)}\"" if t.quote else ""),
                      f"overdue_c:{t.id}:{t.due_at}", task_id=t.id, chat_jid=t.chat_jid, level="high")
 
+        self._project_risks(armed)
+
+    def _project_risks(self, armed: int) -> None:
+        """A task marked blocked in an active project may delay it: one alert per task, with what depends on
+        it and the nearest date at stake. Phrased as a risk, never as a fact."""
+        ts = now_ts()
+        for t in self.tasks.list(statuses=("blocked",), limit=50):
+            if not t.project_id or t.updated_at < armed:
+                continue
+            p = self.db.one("SELECT name, status FROM projects WHERE id = ?", (t.project_id,))
+            if not p or p["status"] != "active":
+                continue
+            others = [o for o in self.tasks.list(project_id=t.project_id, limit=200) if o.id != t.id]
+            deps = [o for o in others if o.id in self._dependents(t.id)]
+            dated = sorted(o.due_at for o in [t, *others] if o.due_at and o.due_at >= ts - 86400)
+            lines = [f"⚠️ *סיכון לעיכוב · {p['name']}*", f"🚧 \"{short(t.title, 80)}\" תקועה"]
+            if deps:
+                lines.append(f"🔗 תלויות בה: {len(deps)} משימות - " + "; ".join(short(o.title, 40) for o in deps[:2]))
+            if dated:
+                lines.append(f"📅 המועד הקרוב בפרויקט: {fmt_when(dated[0], self.tz)}")
+            self.add("project_risk", "\n".join(lines), f"project_risk:{t.id}:{t.updated_at}", task_id=t.id,
+                     chat_jid=t.chat_jid, level="high")
+
+    def _dependents(self, task_id: int) -> set[int]:
+        """Tasks whose depends_on (a JSON list of task ids) includes this one."""
+        out = set()
+        for r in self.db.query("SELECT id, depends_on FROM tasks WHERE depends_on NOT IN ('', '[]')"):
+            try:
+                ids = {str(x) for x in json.loads(r[1] or "[]")}
+            except (ValueError, TypeError):
+                continue
+            if str(task_id) in ids:
+                out.add(r[0])
+        return out
+
     # -- delivery decisions ---------------------------------------------------------------
     def muted(self, n: dict) -> bool:
         ts = now_ts()

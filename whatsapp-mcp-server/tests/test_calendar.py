@@ -97,6 +97,9 @@ def test_manual_add_and_menu_item(h):
     assert "אירועים ללו\"ז" in out
     h.say("תפריט")
     menu = h.svc.conv.latest_menu()
+    n = next(i + 1 for i, it in enumerate(menu.items) if it.args.get("view") == "agenda")  # meetings and deadlines
+    h.say(str(n))
+    menu = h.svc.conv.latest_menu()
     n = next(i + 1 for i, it in enumerate(menu.items) if it.args.get("view") == "events")
     assert "אירועים ללו\"ז" in h.say(str(n))
 

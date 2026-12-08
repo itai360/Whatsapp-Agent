@@ -7,11 +7,15 @@ from chief import timeutil
 from chief.synthetic import NOA
 
 
-def test_dashboard_has_real_counts_and_8_items(h):
+def test_dashboard_has_real_counts_and_12_items(h):
     out = h.say("דשבורד")
-    assert "מחכים לך: *3*" in out
-    for i in range(1, 9):
+    assert "מחכים לך: *3*" in out and "פרויקטים פעילים" in out and "שינויים פתוחים בתוכניות" in out
+    for i in range(1, 13):
         assert f"\n{i}. " in out
+    assert "מרכז השליטה" in h.say("מה המצב?")
+    for n, word in ((4, "מחכים לך"), (7, "פגישות ודדליינים"), (10, "אישי"), (12, "הגדרות")):
+        h.say("תפריט")
+        assert word in h.say(str(n))
 
 
 def test_number_selects_the_item_that_was_shown(h):
@@ -79,7 +83,7 @@ def test_kill_switch_blocks_everything_until_resume(h):
 
 def test_short_replies_back_and_more(h):
     h.say("משימות")
-    assert "מרכז שליטה" in h.say("חזור") or "תפריט" in h.say("תפריט")
+    assert "מרכז השליטה" in h.say("חזור") or "תפריט" in h.say("תפריט")
     out = h.say("עוד")
     assert out  # always answers something sensible
 
@@ -102,5 +106,5 @@ def test_long_reply_is_chunked_with_continuation(h):
 def test_menu_reply_via_interactive_id(h):
     h.say("דשבורד")
     menu = h.svc.conv.latest_menu()
-    out = h.say("", interactive_id=f"m:{menu.id}:2")
+    out = h.say("", interactive_id=f"m:{menu.id}:4")  # 4. מי מחכה לי?
     assert "מחכים לך" in out
