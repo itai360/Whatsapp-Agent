@@ -85,7 +85,7 @@ def meetings_view(svc: AgentService) -> tuple[str, list[MenuItem]]:
         label = f"{svc.meetings._when(m['start'])} {short(m['title'], 30)}" + (f" ({p['name']})" if p else "")
         items.append(MenuItem(label, "meeting_prep_show", {"meeting": m}))
     lines = _numbered(lines, items)
-    lines.append("השב מספר לדף הכנה לפגישה")
+    lines.append("השיבי מספר לדף הכנה לפגישה")
     return "\n".join(lines), items
 
 
@@ -112,7 +112,7 @@ def docs_view(svc: AgentService, pid: int | None, doc_type: str | None, q: str =
             items.append(MenuItem(short(name, 30), "send_media", {"chat_jid": r["chat_jid"], "message_id": r["message_id"]}))
             lines.append(f"{len(items)}. {short(name, 40)}" + (" ⭐ אחרונה" if r["latest"] and len(group) > 1 else "")
                          + f"\n   {meta}")
-    lines.append("השב מספר ואשלח לך את הקובץ")
+    lines.append("השיבי מספר ואשלח לך את הקובץ")
     return "\n".join(lines), items
 
 
@@ -120,7 +120,7 @@ def knowledge_view(svc: AgentService, q: str, pid: int | None = None) -> tuple[s
     hits = svc.knowledge.search(q, pid)
     if not hits:
         return (f"📚 לא מצאתי במידע המסודר (החלטות, שינויים, כספים, פגישות ומסמכים) משהו על \"{q}\".\n"
-                f"אפשר לחפש בהודעות עצמן: *חפש {q}*"), []
+                f"אפשר לחפש בהודעות עצמן: *חפשי {q}*"), []
     lines = [f"📚 *מה ידוע על \"{q}\"*"]
     items: list[MenuItem] = []
     names: dict = {}
@@ -147,7 +147,7 @@ def knowledge_view(svc: AgentService, q: str, pid: int | None = None) -> tuple[s
             lines.append(f"• {head}\n   \"{body}\"")
             continue
         lines.append(f"{len(items)}. {head}\n   \"{body}\"")
-    lines.append("השב מספר לפרטים")
+    lines.append("השיבי מספר לפרטים")
     return "\n".join(lines), items
 
 

@@ -110,7 +110,7 @@ class Router:
             if intent.name in STATE_CHANGING or intent.name in ("send_file", "draft_reply", "pin"):
                 res.replies.append(Reply(
                     f"⏱️ קיבלתי רק עכשיו הודעה ששלחת לפני {fmt_age(age)} ({fmt_time(inb.ts, svc.tz)}):\n"
-                    f"\"{short(text, 80)}\"\nלא ביצעתי אותה כי היא ישנה. אם היא עדיין רלוונטית - שלח שוב."))
+                    f"\"{short(text, 80)}\"\nלא ביצעתי אותה כי היא ישנה. אם היא עדיין רלוונטית - שלחי שוב."))
                 svc.conv.save(st)
                 return res
 
@@ -126,7 +126,7 @@ class Router:
             self.dispatch(intent, st, inb, res)
         except Exception:
             log.exception("handler failed for intent %s", intent.name)
-            res.replies.append(Reply("⚠️ משהו השתבש בטיפול בבקשה. נסה שוב או כתוב *תפריט*."))
+            res.replies.append(Reply("⚠️ משהו השתבש בטיפול בבקשה. נסי שוב או כתבי *תפריט*."))
         svc.conv.save(st)
         return res
 
@@ -180,7 +180,7 @@ class Router:
             if a.get("arg"):
                 return self._edit_draft(a["arg"], res)
             st.pending = {"action": "edit_text", "expires": now_ts() + 600}
-            return add(Reply("✏️ כתוב את הנוסח החדש:"))
+            return add(Reply("✏️ כתבי את הנוסח החדש:"))
         if n == "select":
             return self._select(a["n"], a.get("menu_id"), st, inb, res)
         if n == "multi_select":
@@ -192,7 +192,7 @@ class Router:
         if n == "more":
             spec = dict(st.last_list or {})
             if not spec:
-                return add(Reply("אין רשימה להמשיך. כתוב *תפריט*."))
+                return add(Reply("אין רשימה להמשיך. כתבי *תפריט*."))
             step = views.PERM_PAGE if spec.get("view") in ("permissions", "new_chats") else PAGE
             spec["offset"] = int(spec.get("offset", 0)) + step
             return self.show(st, spec, res)
@@ -243,7 +243,7 @@ class Router:
             else:
                 jid = st.focus_chat or None
             if not jid:
-                return add(Reply("איזו שיחה? כתוב למשל: *הצג שיחה עם נועה*"))
+                return add(Reply("איזו שיחה? כתבי למשל: *הציגי שיחה עם נועה*"))
             return self.show(st, {"view": "chat", "chat_jid": jid}, res)
         if n == "summarize_chat":
             c = self._one_chat(a["arg"], res)
@@ -281,10 +281,10 @@ class Router:
             w = parse_when(a.get("arg", ""), local_now(svc.tz))
             if not t:
                 if w:
-                    return add(Reply("על מה לדחות? בחר קודם פריט מהרשימה."))
+                    return add(Reply("על מה לדחות? בחרי קודם פריט מהרשימה."))
                 return self._ask(it.text, st, res)
             if not w:
-                return add(Reply("לאיזה מועד לדחות? למשל: *דחה למחר* / *בעוד שעה*"))
+                return add(Reply("לאיזה מועד לדחות? למשל: *דחי למחר* / *בעוד שעה*"))
             return self._snooze(t.id, int(w.dt.timestamp()), res)
 
         # ---- drafting --------------------------------------------------------------------------
@@ -327,7 +327,7 @@ class Router:
                       "perm_never": "never_store"}[n]
             rows = svc.perms.find_chats(a["name"])
             if not rows:
-                return add(Reply(f"לא מצאתי צ'אט בשם \"{a['name']}\". כתוב *הרשאות* לרשימה."))
+                return add(Reply(f"לא מצאתי צ'אט בשם \"{a['name']}\". כתבי *הרשאות* לרשימה."))
             if len(rows) > 1:
                 items = [MenuItem(short(r.name, 24), "perm_set", {"jid": r.jid, "policy": policy}) for r in rows[:8]]
                 text = "למי התכוונת?\n" + "\n".join(f"{i}. {r.name} ({LABELS_HE[r.policy]})" for i, r in enumerate(rows[:8], 1))
@@ -525,13 +525,13 @@ class Router:
         if v == "drafts":
             d = svc.approvals.pending()
             if not d:
-                return Reply("✍️ אין טיוטה שממתינה לאישור.\nכדי לנסח: *נסח תשובה לנועה* או *שלח לנועה: טקסט*", view=spec)
+                return Reply("✍️ אין טיוטה שממתינה לאישור.\nכדי לנסח: *נסחי תשובה לנועה* או *שלחי לנועה: טקסט*", view=spec)
             text = (f"✍️ *טיוטה ממתינה ל{d.recipient_name}*\n\n{d.text}\n\n"
                     f"⏳ בתוקף עד {fmt_time(d.expires_at, svc.tz)}\nהקוד נשלח בהודעה שבה הוצגה הטיוטה.")
             return Reply(text + "\n1. 🔁 קוד חדש\n2. ❌ בטל", [MenuItem("קוד חדש", "draft_reissue", {}),
                                                             MenuItem("בטל", "draft_cancel", {})], spec)
         if v == "search_help":
-            return Reply("🔎 *חיפוש ושאלות*\nכתוב שאלה חופשית או *חפש* + מילים. למשל:\n"
+            return Reply("🔎 *חיפוש ושאלות*\nכתוב שאלה חופשית או *חפשי* + מילים. למשל:\n"
                          "• מה נועה אמרה על הלוגו?\n• חפש חשבונית\n• מה סוכם בפגישה עם דניאל?\n"
                          "• מסמכים מנועה", view=spec)
         if v == "search":
@@ -557,7 +557,7 @@ class Router:
         if v == "memory":
             rows = svc.memory.list()
             if not rows:
-                return Reply("🧠 אין לי זיכרונות שמורים. כתוב *תזכור ש...* כדי להוסיף.", view=spec)
+                return Reply("🧠 אין לי זיכרונות שמורים. כתבי *תזכרי ש...* כדי להוסיף.", view=spec)
             lines = ["🧠 *מה אני זוכר*"] + [f"#{r['id']} [{KIND_HE[r['kind']]}] {r['text']}" for r in rows[:20]]
             lines.append("למחיקה: *שכח <מספר או מילה>* · *שכח הכל*")
             return Reply("\n".join(lines), view=spec)
@@ -573,7 +573,7 @@ class Router:
             return Reply("💬 *פעילות היום*\n" + "\n".join(
                 f"• {x['name']} - {x['messages']} הודעות" + (f" (הוזכרת {x['mentions']})" if x["mentions"] else "")
                 for x in act), view=spec)
-        return Reply("לא מכיר את המסך הזה. כתוב *תפריט*.")
+        return Reply("לא מכיר את המסך הזה. כתבי *תפריט*.")
 
     def _back(self, st: ConvState, res: Result) -> None:
         if st.menu_stack:
@@ -597,14 +597,14 @@ class Router:
         if n == 0:
             return self._back(st, res)
         if menu is None:
-            res.replies.append(Reply("אין תפריט פתוח. כתוב *תפריט*."))
+            res.replies.append(Reply("אין תפריט פתוח. כתבי *תפריט*."))
             return
         if menu.expired:
             res.replies.append(Reply("⌛ התפריט הזה כבר לא עדכני. הנה המצב הנוכחי:"))
             return self.show(st, {"view": "dashboard"}, res)
         item = menu.item(n)
         if item is None:
-            res.replies.append(Reply(f"אין אפשרות {n} בתפריט האחרון. בחר 1-{len(menu.items)} או כתוב *תפריט*."))
+            res.replies.append(Reply(f"אין אפשרות {n} בתפריט האחרון. בחרי 1-{len(menu.items)} או כתבי *תפריט*."))
             return
         self.run_item(item, st, res)
 
@@ -626,7 +626,7 @@ class Router:
                                   quote=arg, details=details)
         st.set_focus("task", tid, short(title, 40), chat.jid if chat else "")
         lines = [f"🧾 נוספה חשבונית להוצאה: *{who}*"] + inv.details_lines(details)
-        lines.append("אזכיר בסיכום היומי עד שתסמן *הוצאתי*. (*סמן כבוצע*)")
+        lines.append("אזכיר בסיכום היומי עד שתסמני *הוצאתי*. (*סמני כבוצע*)")
         res.replies.append(Reply("\n".join(lines)))
 
     def _new_event(self, arg: str, st: ConvState, res: Result) -> None:
@@ -636,7 +636,7 @@ class Router:
         svc = self.svc
         w = parse_when(arg, local_now(svc.tz), default_hour=9)
         if not w:
-            return res.replies.append(Reply("מתי? כתוב עם יום ושעה, למשל: *תכניס ללו\"ז פגישה עם דניאל מחר ב-10*"))
+            return res.replies.append(Reply("מתי? כתבי עם יום ושעה, למשל: *תכניסי ללו\"ז פגישה עם דניאל מחר ב-10*"))
         title = arg.replace(w.text, " ") if w.text and w.text != "time" else arg
         title = re.sub(r"(?:^|\s)(?:ב-?|בשעה\s*)\d{1,2}(?::\d{2})?(?=\s|$)", " ", title)
         title = re.sub(r"\s+", " ", title).strip(" ,.-:") or "אירוע"
@@ -679,13 +679,13 @@ class Router:
         svc = self.svc
         menu = svc.conv.latest_menu()
         if menu is None or menu.expired:
-            return res.replies.append(Reply("⌛ אין רשימה פתוחה. כתוב *הרשאות* או *יישור קו*."))
+            return res.replies.append(Reply("⌛ אין רשימה פתוחה. כתבי *הרשאות* או *יישור קו*."))
         items = [menu.item(n) for n in ns]
         if any(i is None for i in items):
             bad = [n for n, i in zip(ns, items) if i is None]
             return res.replies.append(Reply(f"אין אפשרות {', '.join(map(str, bad))} ברשימה האחרונה."))
         if not all(i.action == "perm_chat" for i in items):
-            return res.replies.append(Reply("בחירה של כמה מספרים יחד עובדת ברשימת ההרשאות. כאן בחר מספר אחד."))
+            return res.replies.append(Reply("בחירה של כמה מספרים יחד עובדת ברשימת ההרשאות. כאן בחרי מספר אחד."))
         jids = [i.args["jid"] for i in items]
         names = [i.label for i in items]
         if policy is None:
@@ -801,7 +801,7 @@ class Router:
         if act == "relink":
             allowed = svc.db.scalar("SELECT COUNT(1) FROM chat_policy WHERE policy IN ('read_only','read_send')", (), 0)
             if not allowed:
-                return res.replies.append(Reply("עדיין לא אישרת אף צ'אט לקריאה - אין מה לייבא. בחר קודם צ'אטים (שלב 1)."))
+                return res.replies.append(Reply("עדיין לא אישרת אף צ'אט לקריאה - אין מה לייבא. בחרי קודם צ'אטים (שלב 1)."))
             return self._require_pin(st, res, {"op": "relink"},
                                      f"📥 *ייבוא היסטוריה ל-{allowed} צ'אטים מאושרים*\n"
                                      "מה יקרה: אנתק את המכשיר המקושר, ובמחשב יופיע QR חדש. סורקים אותו "
@@ -992,9 +992,9 @@ class Router:
     def _snd_err(self, e: SndError) -> str:
         if e.status == 401:
             return ("🔑 SND עוד לא מכיר את המפתח. הריצי את השורה ששלחתי ב-Console של D1 "
-                    "(לשורה חדשה: *חבר SND* ואחריו המייל שלך ב-SND).")
+                    "(לשורה חדשה: *חברי SND* ואחריו המייל שלך ב-SND).")
         if e.status == 0 and str(e) == "not configured":
-            return "SND לא מחובר. כתבי *חבר SND* (דורש PIN)."
+            return "SND לא מחובר. כתבי *חברי SND* (דורש PIN)."
         return f"⚠️ לא הצלחתי להגיע ל-SND כרגע ({e.status or 'אין חיבור'}). נסי שוב עוד מעט."
 
     def _snd_command(self, n: str, a: dict, st: ConvState, res: Result) -> None:
@@ -1021,7 +1021,7 @@ class Router:
                                      "שום הודעה מוואטסאפ לא עוברת ל-SND בלי שתבחרי.")
         # snd_status
         if not snd.enabled:
-            return res.replies.append(Reply("🗂️ SND לא מחובר. כתבי *חבר SND* (דורש PIN)."))
+            return res.replies.append(Reply("🗂️ SND לא מחובר. כתבי *חברי SND* (דורש PIN)."))
         try:
             projects = snd.projects()
         except SndError as e:
@@ -1036,7 +1036,7 @@ class Router:
         if not t:
             return res.replies.append(Reply("הפריט לא נמצא."))
         if not svc.snd.enabled:
-            return res.replies.append(Reply("🗂️ SND לא מחובר. כתבי *חבר SND* (דורש PIN)."))
+            return res.replies.append(Reply("🗂️ SND לא מחובר. כתבי *חברי SND* (דורש PIN)."))
         if svc.snd.link_of(t.id):
             return res.replies.append(Reply("✅ הפריט כבר נמצא ב-SND."))
         try:
@@ -1118,7 +1118,7 @@ class Router:
             if t:
                 return t
         if not quiet:
-            res.replies.append(Reply("על איזה פריט מדובר? פתח פריט מהרשימה או כתוב למשל *סמן כבוצע 2*."))
+            res.replies.append(Reply("על איזה פריט מדובר? פתחי פריט מהרשימה או כתבי למשל *סמני כבוצע 2*."))
         return None
 
     def _set_task_status(self, task_id: int, status: str, ver: int | None, res: Result, st: ConvState) -> None:
@@ -1167,7 +1167,7 @@ class Router:
                     return res.replies.append(Reply("מתי להזכיר? (למשל: מחר ב-10 / בעוד שעה)"))
                 return self._snooze(t.id, int(w.dt.timestamp()), res)
         if not rest:
-            return res.replies.append(Reply("על מה להזכיר? למשל: *תזכיר לי מחר ב-10 להתקשר לדניאל*"))
+            return res.replies.append(Reply("על מה להזכיר? למשל: *תזכירי לי מחר ב-10 להתקשר לדניאל*"))
         if not w:
             st.pending = {"action": "remind_when", "text": rest, "expires": now_ts() + 600}
             return res.replies.append(Reply(f"מתי להזכיר לך \"{short(rest, 50)}\"?"))
@@ -1204,7 +1204,7 @@ class Router:
             hidden = svc.perms.find_chats(name)
             if hidden:
                 res.replies.append(Reply(f"הצ'אט \"{hidden[0].name}\" לא פתוח לי ({LABELS_HE[hidden[0].policy]}). "
-                                         f"כדי לאפשר: *אפשר גישה ל{hidden[0].name}*"))
+                                         f"כדי לאפשר: *אפשרי גישה ל{hidden[0].name}*"))
             else:
                 res.replies.append(Reply(f"לא מצאתי צ'אט בשם \"{name}\"."))
             return None
@@ -1212,12 +1212,12 @@ class Router:
         if len(exact) == 1:
             cands = exact
         if len(cands) > 1:
-            res.replies.append(Reply("יש כמה צ'אטים מתאימים: " + ", ".join(c["name"] for c in cands[:6]) + ". כתוב שם מלא יותר."))
+            res.replies.append(Reply("יש כמה צ'אטים מתאימים: " + ", ".join(c["name"] for c in cands[:6]) + ". כתבי שם מלא יותר."))
             return None
         c = cands[0]
         if need_send and not svc.perms.can_send(c["jid"]):
             res.replies.append(Reply(f"✋ השליחה ל{c['name']} לא מאופשרת (הרשאה: {LABELS_HE[svc.perms.get(c['jid'])]}).\n"
-                                     f"כדי לאפשר: *אפשר שליחה ל{c['name']}* (דורש PIN)"))
+                                     f"כדי לאפשר: *אפשרי שליחה ל{c['name']}* (דורש PIN)"))
             return None
         return c
 
@@ -1225,7 +1225,7 @@ class Router:
                     origin: str = "owner") -> None:
         svc = self.svc
         if not svc.perms.can_send(jid):
-            return res.replies.append(Reply(f"✋ השליחה ל{name or jid} לא מאופשרת. *אפשר שליחה ל{name}* (דורש PIN)"))
+            return res.replies.append(Reply(f"✋ השליחה ל{name or jid} לא מאופשרת. *אפשרי שליחה ל{name}* (דורש PIN)"))
         try:
             d, code = svc.approvals.create(jid, text, name or svc.store.chat_name(jid), origin=origin, task_id=task_id)
         except ValueError as e:
@@ -1250,10 +1250,10 @@ class Router:
         else:
             jid = st.focus_chat
             if not jid:
-                return res.replies.append(Reply("למי לנסח? למשל: *נסח תשובה לנועה*"))
+                return res.replies.append(Reply("למי לנסח? למשל: *נסחי תשובה לנועה*"))
             cname = svc.store.chat_name(jid)
             if not svc.perms.can_send(jid):
-                return res.replies.append(Reply(f"✋ השליחה ל{cname} לא מאופשרת. *אפשר שליחה ל{cname}* (דורש PIN)"))
+                return res.replies.append(Reply(f"✋ השליחה ל{cname} לא מאופשרת. *אפשרי שליחה ל{cname}* (דורש PIN)"))
             if st.focus_type == "task":
                 task_id = int(st.focus_id)
         if svc.llm.status()[0]:
@@ -1269,7 +1269,7 @@ class Router:
             if r.used_ai:
                 return self._agent_reply(r, st, res)
         st.pending = {"action": "draft_text", "jid": jid, "name": cname, "task_id": task_id, "expires": now_ts() + 900}
-        res.replies.append(Reply(f"✍️ מה לכתוב ל{cname}? כתוב את הנוסח ואכין טיוטה לאישור."))
+        res.replies.append(Reply(f"✍️ מה לכתוב ל{cname}? כתבי את הנוסח ואכין טיוטה לאישור."))
 
     def _approve(self, code: str, res: Result) -> None:
         svc = self.svc
@@ -1281,18 +1281,18 @@ class Router:
             if d and d.task_id:
                 t = svc.tasks.get(d.task_id)
                 if t and t.is_open:
-                    msg += f"\nלסמן את \"{short(t.title, 40)}\" כטופל? *סמן כבוצע*"
+                    msg += f"\nלסמן את \"{short(t.title, 40)}\" כטופל? *סמני כבוצע*"
                     st = svc.conv.load()
                     st.set_focus("task", t.id, short(t.title, 40), t.chat_jid)
                     svc.conv.save(st)
             return res.replies.append(Reply(msg))
         texts = {
-            "unknown": f"⚠️ *לא בטוח שההודעה ל{name} נשלחה* (לא התקבל אישור מוואטסאפ). בדוק בצ'אט לפני שליחה חוזרת.",
+            "unknown": f"⚠️ *לא בטוח שההודעה ל{name} נשלחה* (לא התקבל אישור מוואטסאפ). בדקי בצ'אט לפני שליחה חוזרת.",
             "failed": f"❌ השליחה ל{name} נכשלה: {o.message or (d.error if d else '')}",
             "rejected": f"❌ השליחה נחסמה: {o.message}",
             "wrong_code": "❌ קוד שגוי. בדוק את הקוד בהודעת הטיוטה.",
             "locked": "🔒 יותר מדי קודים שגויים - הטיוטה בוטלה. שום דבר לא נשלח.",
-            "expired": "⌛ הקוד פג תוקף - שום דבר לא נשלח. כתוב *ערוך: <טקסט>* או נסח מחדש.",
+            "expired": "⌛ הקוד פג תוקף - שום דבר לא נשלח. כתבי *ערכי: <טקסט>* או נסח מחדש.",
             "no_draft": "אין טיוטה שממתינה לאישור.",
         }
         res.replies.append(Reply(texts.get(o.status, f"סטטוס: {o.status}")))
@@ -1334,7 +1334,7 @@ class Router:
         if st.elevated:
             return self._do_elevated(then, st, res)
         st.pending = {"action": "pin", "then": then, "expires": now_ts() + 300, "tries": 0}
-        res.replies.append(Reply(f"{title}\n🔐 שלח את קוד ה-PIN שלך כדי לאשר (ההודעה תימחק מהצ'אט אם אפשר)."))
+        res.replies.append(Reply(f"{title}\n🔐 שלחי את קוד ה-PIN שלך כדי לאשר (ההודעה תימחק מהצ'אט אם אפשר)."))
 
     def _check_pin(self, st: ConvState, pin: str, inb: Inbound, res: Result) -> None:
         svc = self.svc
@@ -1378,7 +1378,7 @@ class Router:
             return res.replies.append(Reply(
                 "📥 מנתק עכשיו את המכשיר המקושר.\n"
                 "במחשב הרץ: `docker compose logs -f bridge` וסרוק את ה-QR החדש.\n"
-                "אחרי הסריקה וואטסאפ ישלח את ההיסטוריה (זה יכול לקחת כמה דקות). כשאחזור - כתוב *דשבורד*."))
+                "אחרי הסריקה וואטסאפ ישלח את ההיסטוריה (זה יכול לקחת כמה דקות). כשאחזור - כתבי *דשבורד*."))
         if op == "snd_on":
             h = svc.snd.connect()
             svc.audit.log("owner", "snd.connect")
@@ -1387,15 +1387,15 @@ class Router:
                    "הדביקי את השורה הזו והריצי:\n```" + svc.snd.insert_sql(h, email) + "```")
             if not email:
                 msg += ("\n⚠️ החליפי את *המייל-שלך-ב-SND* במייל שאיתו את נכנסת ל-SND "
-                        "(או כתבי *חבר SND* ואחריו המייל, ואשלח שורה מוכנה).")
-            msg += "\nבשורה יש רק טביעת אצבע של המפתח, לא המפתח עצמו. אחרי זה כתבי *בדוק SND*."
+                        "(או כתבי *חברי SND* ואחריו המייל, ואשלח שורה מוכנה).")
+            msg += "\nבשורה יש רק טביעת אצבע של המפתח, לא המפתח עצמו. אחרי זה כתבי *בדקי SND*."
             return res.replies.append(Reply(msg))
         if op == "ai_on":
             svc.settings.set("ai_consent", True)
             svc.settings.set("ai_consent_at", now_ts())
             svc.audit.log("owner", "consent.ai_on")
             ok, why = svc.llm.status()
-            msg = "🧠 ה-AI הופעל. אפשר לכבות בכל רגע: *כבה AI*."
+            msg = "🧠 ה-AI הופעל. אפשר לכבות בכל רגע: *כבי AI*."
             if not ok and why == "no_credentials":
                 msg += "\n⚠️ אבל לא מוגדר מפתח API (ANTHROPIC_API_KEY) - עד שיוגדר אמשיך לעבוד מקומית."
             return res.replies.append(Reply(msg))
@@ -1431,7 +1431,7 @@ class Router:
                 return add(Reply(f"🌅 הסיכום היומי יישלח ב-*{s.get('digest_time')}*."))
             if n == "digest_toggle":
                 s.set("digest_enabled", a["on"])
-                return add(Reply("🌅 הסיכום היומי " + ("הופעל." if a["on"] else "כובה. אפשר להפעיל: *הפעל סיכום*")))
+                return add(Reply("🌅 הסיכום היומי " + ("הופעל." if a["on"] else "כובה. אפשר להפעיל: *הפעילי סיכום*")))
             if n == "weekly_toggle":
                 s.set("weekly_enabled", a["on"])
                 return add(Reply("🗓️ הסיכום השבועי " + ("הופעל." if a["on"] else "כובה.")))
@@ -1469,7 +1469,7 @@ class Router:
             src = {"message": "", "transcript": "🎙️ ", "document": "📄 ", "ocr": "🖼️ "}.get(h.doc_type, "")
             lines.append(f"{i}. {src}*{h.chat_name}* · {h.sender_name} · {fmt_when(h.ts, svc.tz)}\n   {short(h.snippet, 110)}")
             items.append(MenuItem(short(h.chat_name, 24), "msg", {"chat_jid": h.chat_jid, "message_id": h.ref_id}))
-        lines += [views.SEP, "השב מספר כדי לפתוח את השיחה"]
+        lines += [views.SEP, "השיבי מספר כדי לפתוח את השיחה"]
         return Reply("\n".join(lines), items, spec)
 
     def _ask(self, q: str, st: ConvState, res: Result) -> None:
@@ -1508,10 +1508,10 @@ class Router:
                 break
         if not hits:
             hits = svc.search.search(q, limit=PAGE)
-        ai_note = "\n_(ללא AI - חיפוש מקומי. להפעלה: *הפעל AI*)_" if not svc.settings.get("ai_consent") else \
+        ai_note = "\n_(ללא AI - חיפוש מקומי. להפעלה: *הפעילי AI*)_" if not svc.settings.get("ai_consent") else \
             "\n_(ה-AI לא זמין כרגע - חיפוש מקומי)_"
         if not hits:
-            return Reply(f"🤔 לא מצאתי מידע על זה בצ'אטים המורשים.{ai_note}\nנסה *חפש* + מילת מפתח, או *תפריט*.")
+            return Reply(f"🤔 לא מצאתי מידע על זה בצ'אטים המורשים.{ai_note}\nנסה *חפשי* + מילת מפתח, או *תפריט*.")
         lines = ["🔎 *הנה מה שמצאתי:*"]
         items = []
         for i, h in enumerate(hits, 1):
@@ -1542,7 +1542,7 @@ class Router:
             lines += [f"• {short(t.title, 70)}" for t in open_t[:5]]
         if docs:
             lines.append(f"📎 {len(docs)} קבצים: " + ", ".join(m.filename or m.media_type for m in docs[:4]))
-        lines.append("_לסיכום חכם הפעל AI: *הפעל AI*_")
+        lines.append("_לסיכום חכם הפעילי AI: *הפעילי AI*_")
         res.replies.append(Reply("\n".join(lines), [MenuItem("הצג שיחה", "show_chat", {"chat_jid": chat_jid})]))
 
     def _groups(self, spec: dict) -> Reply:
@@ -1560,7 +1560,7 @@ class Router:
         gt = [t for t in gt if t.chat_jid.endswith("@g.us")]
         if gt:
             lines.append(f"\n⏳ {len(gt)} שאלות בקבוצות מחכות לך - *מי מחכה לי*")
-        lines += [views.SEP, "השב מספר לפתיחת הקבוצה"]
+        lines += [views.SEP, "השיבי מספר לפתיחת הקבוצה"]
         return Reply("\n".join(lines), items, spec)
 
     def _what_read(self, spec: dict) -> Reply:
@@ -1604,7 +1604,7 @@ class Router:
         ranked = sorted(((score(d), d) for d in docs), key=lambda x: (-x[0], -x[1].ts))
         ranked = [(s, d) for s, d in ranked if s > 0 or not words]
         if not ranked:
-            return res.replies.append(Reply(f"📎 לא מצאתי קובץ שמתאים ל\"{query}\". כתוב *מסמכים* לרשימה."))
+            return res.replies.append(Reply(f"📎 לא מצאתי קובץ שמתאים ל\"{query}\". כתבי *מסמכים* לרשימה."))
         if len(ranked) == 1 or ranked[0][0] > ranked[1][0]:
             d = ranked[0][1]
             return self._forward_media(d.chat_jid, d.id, res)
@@ -1657,7 +1657,7 @@ class Router:
             text, _lang = svc.transcriber.transcribe(path)
         except Exception as e:
             log.warning("transcription failed: %s", e)
-            res.replies.append(Reply("🎙️ התמלול נכשל. נסה שוב או כתוב."))
+            res.replies.append(Reply("🎙️ התמלול נכשל. נסי שוב או כתבי."))
             return ""
         if not text:
             res.replies.append(Reply("🎙️ לא שמעתי דיבור בהקלטה."))
@@ -1669,7 +1669,7 @@ class Router:
     def _continue(self, st: ConvState, res: Result) -> None:
         chunk = st.continuation.pop(0)
         if st.continuation:
-            chunk += "\n\n✂️ להמשך כתוב *תמשיך*"
+            chunk += "\n\n✂️ להמשך כתבי *תמשיך*"
         res.replies.append(Reply(chunk))
 
     def _kill(self, st: ConvState, res: Result) -> None:

@@ -119,7 +119,7 @@ class AgentService(Core):
             if len(text) > CHUNK:
                 st = st or self.conv.load()
                 parts = _chunk(text, CHUNK)
-                text = parts[0] + "\n\n✂️ להמשך כתוב *תמשיך*"
+                text = parts[0] + "\n\n✂️ להמשך כתבי *תמשיך*"
                 st.continuation = parts[1:]
                 self.conv.save(st)
             menu = None

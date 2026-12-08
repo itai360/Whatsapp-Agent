@@ -176,6 +176,7 @@ rule("invoices", r"^(?:חשבוניות|חשבוניות להוצאה|הוצאת
 rule("new_task", r"^(?:משימה חדשה|הוסף משימה|תוסיף משימה|צור משימה|new task|add task|todo)\s*[:\-]?\s*(.+)$")
 rule("remind", r"^(?:תזכיר לי|תזכירי לי|תזכיר|הזכר לי|remind me)(?:\s+(.*))?$")
 rule("snooze", r"^(?:דחה|תדחה|דחי|snooze|postpone)\s*(.*)$")
+rule("task_done_ord", r"^(?:סמן|תסמן)\s+(?:את\s+)?(.{1,25}?)\s+(?:כבוצע|כבוצעה|כטופל|כטופלה|כגמור)$")
 rule("task_done", r"^(?:סמן כבוצע|סמן כבוצעה|סמני כבוצע|בוצע|בוצעה|טופל|טיפלתי|סיימתי|done|✅|סגור|סגרתי|הושלם|הושלמה)(?:\s+(.*))?$")
 rule("task_dismiss", r"^(?:לא רלוונטי|התעלם|dismiss|תתעלם|מחק משימה|אל תזכיר שוב|לא להזכיר)(?:\s+(.*))?$")
 rule("chat_domain", r"^(?:סמן|סמני|הגדר|הגדירי|שייך|שייכי)\s+(?:את\s+)?(?:ה(?:צ'?אט|קבוצה)\s+(?:של\s+)?)?(.+?)\s+(?:כ-?|ל-?)\s*"
@@ -208,8 +209,37 @@ rule("search", r"^(?:חפש|חיפוש|תחפש|תחפשי|search|find|תמצא)
 rule("activity", r"^(?:פעילות|activity|מי כתב לי|מי כתב היום)$")
 
 
+# The owner writes in the feminine: the command word (only the first word, or the one after "אל" / "בבקשה" -
+# never inside a message she dictates) is mapped to the form the rules know.
+FEMININE = {
+    "סמני": "סמן", "תסמני": "תסמן", "הציגי": "הצג", "תציגי": "תציג", "הראי": "הראה", "תראי": "תראה",
+    "שלחי": "שלח", "תשלחי": "תשלח", "אשרי": "אשר", "תאשרי": "אשר", "הפעילי": "הפעל", "תפעילי": "הפעל",
+    "כבי": "כבה", "תכבי": "כבה", "בטלי": "בטל", "תבטלי": "תבטל", "סכמי": "סכם", "תסכמי": "תסכם",
+    "אפשרי": "אפשר", "תאפשרי": "אפשר", "שמרי": "שמור", "תשמרי": "שמור", "ערכי": "ערוך", "תערכי": "ערוך",
+    "פרטי": "פרט", "תפרטי": "תפרט", "הרחיבי": "הרחב", "תרחיבי": "תרחיב", "עצרי": "עצור", "תעצרי": "עצור",
+    "זכרי": "זכור", "תזכרי": "תזכור", "הסתירי": "הסתר", "תסתירי": "הסתר", "חפשי": "חפש", "תחפשי": "תחפש",
+    "מצאי": "תמצא", "תמצאי": "תמצא", "חזרי": "חזור", "תחזרי": "חזור", "תמשיכי": "תמשיך", "המשיכי": "המשך",
+    "נסחי": "נסח", "תנסחי": "תנסח", "דחי": "דחה", "תדחי": "דחה", "תזכירי": "תזכיר", "הזכירי": "תזכיר",
+    "קבעי": "קבע", "תקבעי": "קבע", "הכניסי": "תכניס", "תכניסי": "תכניס", "פתחי": "פתח", "תפתחי": "פתח",
+    "תני": "תן", "שייכי": "שייך", "תשייכי": "שייך", "בדקי": "בדוק", "תבדקי": "בדוק", "נתקי": "נתק",
+    "תנתקי": "נתק", "חברי": "חבר", "תחברי": "חבר", "הוסיפי": "הוסף", "תוסיפי": "תוסיף", "מחקי": "מחק",
+    "תמחקי": "מחק", "כתבי": "כתוב", "תכתבי": "תכתוב", "צרי": "צור", "תיצרי": "צור", "השווי": "השווה",
+    "תשווי": "תשווה", "רשמי": "רשום", "תרשמי": "רשום", "סגרי": "סגור", "תסגרי": "סגור",
+}
+
+
+def masculine_command(t: str) -> str:
+    words = t.split(" ")
+    i = 1 if len(words) > 1 and words[0] in ("אל", "בבקשה", "רק") else 0
+    if i < len(words):
+        w = words[i].rstrip(":")
+        if w in FEMININE:
+            words[i] = FEMININE[w] + words[i][len(w):]
+    return " ".join(words)
+
+
 def parse(text: str, agent_prefix: str = "") -> Intent:
-    raw = normalize(text, agent_prefix)
+    raw = masculine_command(normalize(text, agent_prefix))
     t = _strip_punct(raw) if not raw.endswith("?") or len(raw) <= 2 else raw.rstrip("?").strip()
     if raw == "?":
         t = "?"
@@ -281,6 +311,10 @@ def parse(text: str, agent_prefix: str = "") -> Intent:
         elif name in ("memory_forget", "memory_remember", "new_task", "new_invoice", "new_event", "remind", "snooze", "edit", "documents",
                       "summarize_chat", "search", "show_chat", "draft_reply", "send_file"):
             args["arg"] = (groups[0] or "").strip() if groups else ""
+        elif name == "task_done_ord":  # "סמני את השני כבוצע" / "סמן את 3 כבוצע"
+            name = "task_done"
+            args["arg"] = groups[0].strip()
+            args["n"] = _ordinal(groups[0]) or _ordinal("#" + groups[0].strip())
         elif name in ("task_done", "task_dismiss"):
             arg = (groups[0] or "").strip() if groups else ""
             args["arg"] = arg

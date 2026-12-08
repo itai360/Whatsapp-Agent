@@ -63,7 +63,8 @@ SCENARIOS = {
                                            "test_scheduler.test_daily_digest_exactly_once_across_ticks_and_restart"]),
     29: ("menus and short replies", ["test_conversation.test_number_selects_the_item_that_was_shown",
                                      "test_conversation.test_short_replies_back_and_more",
-                                     "test_conversation.test_expired_menu_is_not_executed"]),
+                                     "test_conversation.test_expired_menu_is_not_executed",
+                                     "test_acceptance.test_29_feminine_commands_and_short_replies"]),
     30: ("what worked before the upgrade still works", ["test_upgrade.test_migration_004_keeps_tasks_and_backs_up",
                                                         "test_e2e_cli_mcp.test_mcp_over_stdio"]),
     31: ("no unfounded facts under uncertainty", ["test_projects.test_card_without_information_says_so",
@@ -213,3 +214,22 @@ def test_studio_mcp_tools_are_read_only_and_filtered(make_svc):
     blob += str(t.call("search_knowledge", query="אריחים"))
     assert "SECRET-4471" not in blob and "פרקט" in str(t.call("list_decisions"))
     assert not any(hasattr(t, f"t_{n}") for n in ("send_message", "approve", "set_permission", "set_chat_policy"))
+
+
+def test_29_feminine_commands_and_short_replies(h):
+    from chief.nlu import parse
+
+    cases = {"סמני את השני כבוצע": ("task_done", 2), "תפרטי": ("details", None), "חזרי": ("back", None),
+             "תמשיכי": ("continue", None), "עצרי הכל": ("kill", None), "אשרי שליחה 123456": ("approve", None),
+             "תזכירי לי מחר ב-10 לחזור לדניאל": ("remind", None), "הציגי שיחה עם נועה": ("show_chat", None),
+             "שלחי לנועה: תזכירי לה על הלוגו": ("send_to", None)}
+    for text, (name, n) in cases.items():
+        it = parse(text)
+        assert it.name == name, text
+        if n:
+            assert it.args["n"] == n
+    assert parse("שלחי לנועה: תזכירי לה על הלוגו").args["text"] == "תזכירי לה על הלוגו"  # her words stay as written
+    out = h.say("מי מחכה לי")
+    assert "השיבי מספר" in out
+    h.say("סמני את הראשון כבוצע")
+    assert h.svc.tasks.counts()["waiting_on_me"] == 2

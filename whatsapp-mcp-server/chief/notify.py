@@ -108,14 +108,14 @@ class Notifier:
             if t.waiting_since >= armed - ARM_GRACE and now_ts() - t.waiting_since <= WAITING_NUDGE_MAX_AGE:
                 amount = (t.details or {}).get("amount")
                 self.add("invoice", f"🧾 *{t.person_name or t.chat_name}* צריך/ה חשבונית" + (f" ({amount})" if amount else "") +
-                         f"\n\"{short(t.quote, 140)}\"\nכתוב *חשבוניות* לפרטים.",
+                         f"\n\"{short(t.quote, 140)}\"\nכתבי *חשבוניות* לפרטים.",
                          f"invoice:{t.id}", task_id=t.id, chat_jid=t.chat_jid)
         cal = getattr(self, "calendar", None)  # set by the agent service
         if cal is not None:
             for e in cal.list(("suggested",), limit=20):
                 if e["origin"] == "auto" and e["created_at"] >= armed - ARM_GRACE:
                     self.add("event", f"📆 זיהיתי *{e['title']}* - {fmt_when(e['start_ts'], self.tz)}\n"
-                                      "כתוב *אירועים* כדי להוסיף ליומן גוגל או אפל.",
+                                      "כתבי *אירועים* כדי להוסיף ליומן גוגל או אפל.",
                              f"event:{e['id']}", chat_jid=e["chat_jid"])
         hours = int(self.settings.get("notify_waiting_hours") or 0)
         if hours:

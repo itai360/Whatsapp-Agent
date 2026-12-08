@@ -170,7 +170,7 @@ class Agent:
                 return result
             self.svc.llm.record(purpose, prov.model, resp.usage)
             if resp.stop_reason == "refusal":
-                result.text = "לא הצלחתי לענות על זה. נסה לנסח אחרת."
+                result.text = "לא הצלחתי לענות על זה. נסי לנסח אחרת."
                 return result
             if resp.stop_reason == "pause_turn":
                 msgs.append({"role": "assistant", "content": resp.content})
@@ -188,7 +188,7 @@ class Agent:
                     out, is_err = f"error: {e}", True
                 outs.append((call.id, out, is_err))
             msgs.append(prov.tool_result_message(outs))
-        result.text = result.text or "הבקשה מורכבת מדי - נסה לפרק אותה לשאלות קטנות יותר."
+        result.text = result.text or "הבקשה מורכבת מדי - נסי לפרק אותה לשאלות קטנות יותר."
         return result
 
     # -- tools -------------------------------------------------------------------------------

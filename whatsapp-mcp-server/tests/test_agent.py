@@ -27,7 +27,7 @@ def test_draft_code_goes_to_owner_never_to_model(make_svc):
     h = ai(make_svc, [resp(calls=[("draft_message", {"recipient": "נועה כהן - מיתוג", "text": "הקבצים מגיעים היום"})]),
                       resp("הכנתי טיוטה לנועה.")])
     out = h.say("תנסח לנועה שהקבצים מגיעים היום")
-    m = re.search(r"אשר שליחה (\d{6})", out)
+    m = re.search(r"אשרי? שליחה (\d{6})", out)
     assert m, out
     code = m.group(1)
     assert code not in json.dumps(h.llm.calls, ensure_ascii=False)
@@ -60,7 +60,7 @@ def test_document_prompt_injection_is_contained(make_svc):
 def test_model_cannot_draft_to_read_only_chat(make_svc):
     h = ai(make_svc, [resp(calls=[("draft_message", {"recipient": "מירב רו\"ח", "text": "hi"})]), resp("לא ניתן.")])
     out = h.say("תכתוב למירב hi")
-    assert "אשר שליחה" not in out
+    assert "שליחה 1" not in out and not re.search(r"אשרי? שליחה \d", out)
     assert not h.svc.db.query("SELECT 1 FROM approvals")
 
 
@@ -107,7 +107,7 @@ def test_mcp_draft_becomes_owner_approval_card(h):
     assert r["sent"] is False and not re.search(r"\d{6}", json.dumps(r))
     h.svc.poll_once()
     card = h.all_text()
-    m = re.search(r"אשר שליחה (\d{6})", card)
+    m = re.search(r"אשרי? שליחה (\d{6})", card)
     assert m and "טיוטה מ-MCP" in card
     assert m.group(1) not in json.dumps(dict(h.svc.db.one("SELECT * FROM jobs")), default=str)
     h.say(f"אשר שליחה {m.group(1)}")

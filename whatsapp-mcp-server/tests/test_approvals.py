@@ -10,7 +10,7 @@ from conftest import KEY
 
 
 def code_of(text: str) -> str:
-    return re.search(r"אשר שליחה (\d{6})", text).group(1)
+    return re.search(r"אשרי? שליחה (\d{6})", text).group(1)
 
 
 def test_hmac_known_answer_matches_go_bridge():
@@ -21,7 +21,7 @@ def test_hmac_known_answer_matches_go_bridge():
 
 def test_draft_then_approve_sends_exactly_once(h):
     out = h.say("שלח לנועה: הקבצים יגיעו היום")
-    assert "אשר שליחה" in out and not [r for r in h.outbox() if r["kind"] == "approved"]
+    assert "אשרי שליחה" in out and not [r for r in h.outbox() if r["kind"] == "approved"]
     code = code_of(out)
     res = h.say(f"אשר שליחה {code}")
     assert "נשלח" in res
@@ -112,7 +112,8 @@ def test_mock_provider_rejects_forged_or_tampered_approvals(h):
 
 
 def test_code_never_reaches_audit_log_or_db_in_clear(h):
-    code = code_of(h.say("שלח לנועה: בדיקה"))
+    code = code_of(h.say("שלחי לנועה: בדיקה"))
+    h.say(f"אשרי שליחה {code}")  # the feminine form is an approval too - and is redacted like the other
     dump = "\n".join(str(tuple(r)) for t in ("audit_log", "approvals", "assistant_turns")
                      for r in h.svc.db.query(f"SELECT * FROM {t}"))
     assert code not in dump

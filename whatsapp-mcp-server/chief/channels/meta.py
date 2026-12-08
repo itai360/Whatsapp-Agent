@@ -101,7 +101,7 @@ def build_payloads(to: str, out: Outbound) -> list[dict]:
     if len(text) > 1024:
         for chunk in _chunks(text, 4000):
             msgs.append({**base, "type": "text", "text": {"body": chunk, "preview_url": False}})
-        body = "בחר פעולה:"
+        body = "בחרי פעולה:"
     if len(opts) <= 3 and all(len(t) <= 20 for _, t in opts):
         inter = {"type": "button", "body": {"text": body},
                  "action": {"buttons": [{"type": "reply", "reply": {"id": i[:256], "title": t[:20]}} for i, t in opts]}}

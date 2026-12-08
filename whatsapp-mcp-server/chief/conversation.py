@@ -20,7 +20,8 @@ from .timeutil import now_ts
 
 MENU_TTL = 6 * 3600
 
-APPROVAL_CODE = re.compile(r"(אשר שליחה\*?\s*)\d{4,8}")  # redacted from stored turns
+APPROVAL_CODE = re.compile(r"((?:ת?אשר(?:י)?|אישור|מאשרת?|approve|ok)\s*(?:שליחה|send)?\*?\s*[:\-]?\s*)\d{4,8}",
+                           re.I)  # redacted from stored turns
 
 
 @dataclass

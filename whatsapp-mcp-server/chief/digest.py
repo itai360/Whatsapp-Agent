@@ -176,11 +176,11 @@ def weekly(svc: AgentService) -> tuple[str, list[MenuItem]]:
         lines += ["", "*💬 הצ'אטים הפעילים*"] + [f"• {a['name']} - {a['messages']} הודעות" for a in act]
     docs = svc.store.documents(since=week_ago, limit=50)
     if docs:
-        lines.append(f"📎 {len(docs)} קבצים התקבלו השבוע · כתוב *מסמכים*")
+        lines.append(f"📎 {len(docs)} קבצים התקבלו השבוע · כתבי *מסמכים*")
     from .business_views import week_plan_lines
 
     plan = week_plan_lines(svc, items)
     if plan:
         lines += ["", "🗓️ *תכנון השבוע הקרוב*", *plan]
-    lines += ["", SEP, "השב מספר לפרטים · *תפריט*"]
+    lines += ["", SEP, "השיבי מספר לפרטים · *תפריט*"]
     return "\n".join(lines), items
