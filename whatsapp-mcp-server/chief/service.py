@@ -45,7 +45,7 @@ class AgentService(Core):
         super().__init__(cfg)
         self.extractor = Extractor(self.db, self.store, self.tasks, self.perms, self.tz)
         self.extractor.calendar = self.calendar
-        self.extractor.analyzers = [self.design, self.knowledge, self.finance, self.leads]
+        self.extractor.analyzers = [self.design, self.knowledge, self.finance, self.leads, self.personal]
         self.conv = Conversation(self.db)
         self.notifier = Notifier(self.db, self.settings, self.tasks, self.tz)
         self.notifier.calendar = self.calendar
@@ -54,6 +54,7 @@ class AgentService(Core):
         self.meetings.notifier = self.notifier
         self.finance.notifier = self.notifier
         self.leads.notifier = self.notifier
+        self.personal.notifier = self.notifier
         self.notifier.armed_since()  # first start: history is not "new"
         self.provider = provider or make_provider(cfg, self.db)
         self.channel = channel or make_channel(cfg, self.db, self.provider)
@@ -214,8 +215,9 @@ class AgentService(Core):
             try:
                 out["meetings"] = self.meetings.tick()
                 out["finance"] = self.finance.tick()
+                out["personal"] = self.personal.tick()
             except Exception:
-                log.exception("meeting / money reminders failed")
+                log.exception("meeting / money / personal reminders failed")
             self.notifier.from_tasks(st.new_urgent or [])
             self.notifier.proactive()
             out["jobs"] = self._process_jobs()

@@ -146,6 +146,17 @@ rule("review", r"^(?:סקירה שבועית|סקירה עסקית|סיכום ע
 rule("week_plan", r"^(?:תכנון שבוע|תכנון השבוע|תכנון לשבוע|תכנון שבועי|מה יש לי השבוע|מה יש השבוע|השבוע שלי)$")
 rule("review_toggle", r"^(הפעל|הפעילי|הדלק|בטל|בטלי|כבה|כבי)\s+(?:את\s+)?(?:ה)?סקירה(?:\s+(?:ה)?(?:שבועית|עסקית))?$")
 
+# --- personal life: the shopping list, kindergarten, packages, appointments ------------------
+SHOP = r"(?:רשימת (?:ה)?קניות|(?:ה)?קניות|(?:ה)?רשימה)"
+rule("shop_list", r"^(?:רשימת (?:ה)?קניות|מה צריך לקנות|מה לקנות|מה חסר בבית|קניות|shopping list)$")
+rule("shop_clear", r"^(?:נקי|נקה|תנקי|תנקה|מחקי|מחק|תמחקי|אפסי|אפס)\s+(?:את\s+)?(?:רשימת (?:ה)?קניות|הקניות)$")
+rule("shop_add", r"^(?:(?:תוסיפי|תוסיף|הוסיפי|הוסף|תכניסי|תכניס|רשמי|תרשמי|תרשום)\s+(?:ל|את\s+)?" + SHOP + r"\s*:?\s*(.+)"
+                 r"|(?:רשימת (?:ה)?קניות|לרשימת (?:ה)?קניות|לקניות|לקנות|קניות)\s*:\s*(.+)"
+                 r"|(?:צריך לקנות|צריכה לקנות|צריכים לקנות|חסר לנו|חסר בבית|נגמר לנו|נגמרו לנו|נגמרה לנו)\s+(.+))$")
+rule("shop_done", r"^(?:קניתי|קנינו|כבר קניתי|קנוי)\s*:?\s+(.+)$")
+rule("life", r"^(חבילות|תורים|ימי הולדת|ימי הולדות|מה להביא לגן|מה צריך להביא לגן|מה להביא מחר|הגן|גן|בית ומשפחה|"
+             r"תזכורות אישיות|לוח אישי)$")
+
 # --- permissions ---------------------------------------------------------------------
 rule("perm_read_send", r"^(?:אפשר|תן|הפעל)\s+(?:גם\s+)?(?:שליחה|לשלוח)\s+(?:ל|אל|בקבוצה|בצ'?אט)\s*-?\s*(.+)$")
 rule("perm_read", r"^(?:אפשר|תן|הוסף|פתח)\s+(?:גישה|קריאה|הרשאה|הרשאת קריאה)\s+(?:ל|אל|לצ'?אט|לקבוצה|לקבוצת)\s*-?\s*(.+)$")
@@ -246,9 +257,12 @@ def parse(text: str, agent_prefix: str = "") -> Intent:
         elif name == "project_rounds":
             args["arg"] = _strip_punct(groups[0] or groups[2] or "")
             args["n"] = int(groups[1] or groups[3])
+        elif name == "life":
+            args["word"] = groups[0]
         elif name == "review_toggle":
             args["on"] = groups[0] in ("הפעל", "הפעילי", "הדלק")
-        elif name in ("meeting_summary", "meeting_prep", "knowledge", "finance", "finance_quotes", "compare_quotes"):
+        elif name in ("meeting_summary", "meeting_prep", "knowledge", "finance", "finance_quotes", "compare_quotes",
+                      "shop_add", "shop_done"):
             args["arg"] = _strip_punct(next((g for g in groups if g), "") or "")
         elif name == "project_docs":
             if groups[1]:

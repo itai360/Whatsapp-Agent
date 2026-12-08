@@ -18,7 +18,7 @@ import re
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Callable
 
-from . import business_views, digest, meeting_views, views
+from . import business_views, digest, meeting_views, personal_views, views
 from .channels.base import Inbound
 from .conversation import ConvState, MenuItem
 from .dates import parse_deadline, parse_when
@@ -38,7 +38,7 @@ PAGE = views.PAGE
 CHUNK = 3500
 ELEVATION_SECONDS = 15 * 60
 # phase 4+ screens live in their own modules; each lists the intents, menu actions and views it handles
-EXTENSIONS = (meeting_views, business_views)
+EXTENSIONS = (meeting_views, business_views, personal_views)
 
 STATE_CHANGING = {
     "approve", "task_done", "task_dismiss", "task_status", "perm_read", "perm_read_send", "perm_hide", "perm_never",
@@ -465,6 +465,11 @@ class Router:
             if v == "personal" and not all_t:
                 text = (title + "\nאין משימות אישיות פתוחות.\n_צ'אט אישי (גן, משפחה) אפשר לסמן כך: "
                         "*סמני את גן שקד כאישי*_")
+            if v == "personal" and getattr(svc, "personal", None):
+                life, shop = len(svc.personal.items()), len(svc.personal.shop_list())
+                if life or shop:
+                    text += (f"\n\n🎒 גן, תורים, חבילות וימי הולדת: *{life}* · כתבי *בית ומשפחה*"
+                             f"\n🛒 ברשימת הקניות: *{shop}* · כתבי *רשימת קניות*")
             if v == "invoices":
                 if not all_t:
                     text = title + "\nאין חשבוניות שמחכות להוצאה 🎉"

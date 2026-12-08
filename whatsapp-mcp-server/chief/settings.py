@@ -38,6 +38,7 @@ DEFAULTS: dict[str, Any] = {
     "review_time": "16:00",
     "meeting_prep_enabled": True,  # a prep page the evening before a project meeting, a nudge for a summary after
     "meeting_prep_time": "20:00",
+    "personal_evening_time": "20:00",  # the evening-before reminder for kindergarten, birthdays and appointments
     "snd_enabled": False,  # the link to the owner's SND app (chief/snd.py), turned on with the PIN
     "snd_connected_at": 0,
     "pin_hash": "",
@@ -95,7 +96,8 @@ class Settings:
 
 
 def _validate(key: str, value: Any) -> None:
-    if key in ("digest_time", "weekly_time", "quiet_start", "quiet_end", "meeting_prep_time", "review_time"):
+    if key in ("digest_time", "weekly_time", "quiet_start", "quiet_end", "meeting_prep_time", "review_time",
+               "personal_evening_time"):
         parse_hhmm(str(value))
     elif key == "digest_days":
         if not isinstance(value, list) or not all(isinstance(d, int) and 0 <= d <= 6 for d in value):

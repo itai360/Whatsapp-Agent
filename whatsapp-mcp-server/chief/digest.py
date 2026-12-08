@@ -104,6 +104,13 @@ def daily(svc: AgentService, short_mode: bool | None = None) -> tuple[str, list[
             lines.append(f"📆 מחר: {len(tomorrow)} " + ("פגישה" if len(tomorrow) == 1 else "פגישות") + " · *אירועים*")
     _section(svc, "🧾 חשבוניות להוצאה", invoices, items, lines, limit)
     _section(svc, "🏠 אישי", personal, items, lines, limit)
+    life: list[str] = []
+    if getattr(svc, "personal", None):
+        from .personal_views import digest_lines
+
+        life = digest_lines(svc)
+        if life:
+            lines += ([] if personal else ["", "*🏠 אישי*"]) + life
     snd = getattr(svc, "snd", None)
     snd_today = snd.today_cached() if snd else None
     if snd_today and (snd_today.get("tasks") or snd_today.get("meetings")):
@@ -128,7 +135,7 @@ def daily(svc: AgentService, short_mode: bool | None = None) -> tuple[str, list[
         if act:
             total = sum(a["messages"] for a in act)
             lines += ["", f"💬 פעילות מאתמול: {total} הודעות ב-{len(act)} צ'אטים"]
-    if not items and not meetings:
+    if not items and not meetings and not life:
         lines += ["", "אין משהו פתוח שדורש אותך כרגע ✨"]
     reminders = svc.db.query("SELECT text, due_at FROM reminders WHERE status = 'pending' AND due_at < ? ORDER BY due_at",
                              (day_end,))

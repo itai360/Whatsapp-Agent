@@ -20,6 +20,7 @@ from .design import Design
 from .finance import Finance
 from .knowledge import Knowledge
 from .leads import Leads
+from .personal import Personal
 from .meetings import Meetings
 from .domains import Domains
 from .memory import Memory
@@ -58,6 +59,7 @@ class Core:
         self.knowledge = Knowledge(self.db, self.perms, self.projects)
         self.finance = Finance(self.db, self.perms, self.store, self.projects, self.domains, self.tasks, self.tz)
         self.leads = Leads(self.db, self.perms, self.store, self.domains, self.projects)
+        self.personal = Personal(self.db, self.perms, self.store, self.domains, self.settings, self.tz)
         self.meetings = Meetings(self.db, self.perms, self.store, self.projects, self.design, self.tasks, self.settings,
                                  self.tz)
 
