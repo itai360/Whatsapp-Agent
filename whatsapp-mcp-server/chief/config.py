@@ -74,6 +74,9 @@ class Config:
     whisper_compute_type: str = "int8"
     ocr: bool = True
 
+    snd_url: str = ""  # the owner's SND app, e.g. https://snd.example.com (chief/snd.py); empty = off
+    snd_token_file: str = ""  # default: <data_dir>/private/snd_agent_token
+
     command_max_age_min: int = 15
     poll_interval_sec: float = 1.0
     tick_interval_sec: float = 30.0
@@ -120,6 +123,8 @@ def load_config(**overrides) -> Config:
         whisper_compute_type=_env("WHISPER_COMPUTE_TYPE", "int8"),
         ocr=_bool("OCR_ENABLED", True),
         command_max_age_min=int(_env("COMMAND_MAX_AGE_MIN", "15")),
+        snd_url=_env("SND_URL").rstrip("/"),
+        snd_token_file=_env("SND_TOKEN_FILE"),
     )
     # ANTHROPIC_API_KEY_FILE support: export for the SDK without logging it.
     key = _secret("ANTHROPIC_API_KEY")

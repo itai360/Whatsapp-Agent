@@ -53,6 +53,10 @@ Removed from upstream: the MCP tools `send_message`, `send_file`, `send_audio_me
 
 Off until the owner enables it (`הפעל AI` + PIN, or `chief consent ai on`) and credentials are configured. Only small slices are sent (search hits, last N messages of one chat), never hidden chats or whole histories. Daily and monthly budgets stop calls when reached. Consent is re-checked on every call, so `כבה AI` takes effect immediately. Note that with AI enabled, the content of allowed chats you ask about is processed by the provider under its data policy.
 
+### SND (the owner's studio app)
+
+Off until `SND_URL` is set and the owner connects it (`חבר SND` + PIN). The agent makes a random token, keeps it in a 0600 file under `DATA_DIR/private` (not in the database, never shown in chat, never given to the AI model; no MCP tool reads it), and shows only its SHA-256 for the owner to register in SND's database. SND stores only the hash; the token acts as one person of one studio under SND's row rules and can list projects, create and update tasks and read today's tasks and meetings - no deletes, money, clients or files. A task goes to SND only when the owner picks *📤 העבירי ל-SND* (title, due date, priority, project; permission-filtered, so a hidden chat's task cannot be sent). The background sync only reads, plus status changes of tasks already sent. `snd_links` holds ids and statuses, keyed by chat and purged with it. `נתק SND` deletes the token and gives the revoke line.
+
 ### Secrets
 
 - Bridge: `BRIDGE_API_TOKEN`, `APPROVAL_SIGNING_KEY`, `SESSION_ENCRYPTION_KEY` (all also as `*_FILE`). Agent: the token and the approval key. MCP: none.

@@ -22,6 +22,7 @@ from .timeutil import (
     local_now,
     now_ts,
     start_of_local_day,
+    to_local,
 )
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -113,6 +114,7 @@ def help_text() -> str:
         "• *תזכיר לי מחר ב-10 לחזור לדניאל*",
         "• *חשבוניות* · *חשבונית לדניאל 1200 ₪ על עיצוב אתר*",
         "• *אירועים* · *תכניס ללו\"ז פגישה עם נועה מחר ב-10*",
+        "• *SND* (משימות ופגישות של היום) · *חבר SND* · *בדוק SND* · *נתק SND*",
         "• *סמן כבוצע 2* · *דחה למחר* · *אל תזכיר שוב*",
         "• *הרשאות* · *אפשר גישה ל*... · *הסתר את*... · *יישור קו* (ייבוא כל הצ'אטים)",
         "• *הגדרות* · *סיכום יומי ב-7:30* · *שעות שקט מ-22 עד 7* · *מצב קצר*",
@@ -191,6 +193,10 @@ def task_detail(svc: "AgentService", t: Task) -> tuple[str, list[MenuItem]]:
         lines.append("📁 " + " / ".join(x for x in (t.client, t.project) if x))
     if t.domain == "personal":
         lines.append("🏠 אישי")
+    snd = getattr(svc, "snd", None)
+    in_snd = bool(snd and snd.enabled and snd.link_of(t.id))
+    if in_snd:
+        lines.append("🗂️ נמצא ב-SND")
     if t.kind == "invoice":
         lines.append("🧾 *פרטים לחשבונית (רק מה שנכתב בצ'אט):*")
         lines += inv.details_lines(t.details or {})
@@ -214,6 +220,8 @@ def task_detail(svc: "AgentService", t: Task) -> tuple[str, list[MenuItem]]:
         acts.append(("🔧 סמן בטיפול", "task_status", {"status": "in_progress"}))
     acts.append(("💼 העבר לעסקי" if t.domain == "personal" else "🏠 העבר לאישי", "task_domain",
                  {"domain": "business" if t.domain == "personal" else "personal"}))
+    if snd and snd.enabled and not in_snd and t.is_open:
+        acts.append(("📤 העבירי ל-SND", "task_snd", {}))
     acts.append(("🔕 אל תזכיר שוב", "task_dismiss", {}))
     lines.append("")
     items = []
@@ -425,4 +433,38 @@ def event_detail(svc: "AgentService", e: dict) -> tuple[str, list[MenuItem]]:
     lines.append("")
     lines += [f"{i}. {label}" for i, (label, _) in enumerate(opts, 1)]
     items = [MenuItem(label, act, {"event_id": e["id"]}) for label, act in opts]
+    return "\n".join(lines), items
+
+
+def snd_view(svc: "AgentService") -> tuple[str, list[MenuItem]]:
+    """Today in the owner's SND app: open tasks due today or earlier (answer a number = done in SND)
+    and today's meetings."""
+    from .snd import meeting_ts
+
+    snd = getattr(svc, "snd", None)
+    if not snd or not snd.has_url or not snd.enabled:
+        return "🗂️ *SND*\nעדיין לא מחובר. כתבי *חבר SND* (דורש PIN).", []
+    today = snd.today_cached(max_age=60)
+    if today is None:
+        return "🗂️ *SND*\n⚠️ לא הצלחתי להגיע ל-SND כרגע. כתבי *בדוק SND*.", []
+    lines = ["🗂️ *SND - היום*"]
+    items: list[MenuItem] = []
+    tasks = (today.get("tasks") or [])[:15]
+    if tasks:
+        lines += ["", "*משימות* (השיבי מספר כדי לסמן *בוצע* ב-SND)"]
+        for t in tasks:
+            proj = f" · {t['project_name']}" if t.get("project_name") else ""
+            label = ("⚠️ " if t.get("overdue") else "") + short(str(t.get("title") or ""), 70) + proj
+            items.append(MenuItem(label, "snd_done", {"snd_task_id": str(t.get("id"))}))
+            lines.append(f"{len(items)}. {label}")
+    meetings = today.get("meetings") or []
+    if meetings:
+        lines += ["", f"*📆 פגישות היום ({len(meetings)})*"]
+        for m in meetings[:10]:
+            ts = meeting_ts(m)
+            when = to_local(ts, svc.tz).strftime("%H:%M") if ts else ""
+            proj = f" · {m['project_name']}" if m.get("project_name") else ""
+            lines.append(f"• {when} {short(str(m.get('title') or ''), 60)}{proj}")
+    if not tasks and not meetings:
+        lines.append("אין משימות פתוחות להיום ואין פגישות 🎉")
     return "\n".join(lines), items

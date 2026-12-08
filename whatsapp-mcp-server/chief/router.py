@@ -26,6 +26,7 @@ from .extraction import short
 from .memory import KIND_HE
 from .nlu import Intent, parse
 from .permissions import LABELS_HE
+from .snd import SndError
 from .tasks import HE_TO_STATUS, OPEN_STATUSES, STATUS_HE
 from .timeutil import fmt_age, fmt_time, fmt_when, local_now, now_ts, start_of_local_day
 
@@ -40,7 +41,12 @@ STATE_CHANGING = {
     "approve", "task_done", "task_dismiss", "task_status", "perm_read", "perm_read_send", "perm_hide", "perm_never",
     "send_to", "edit", "ai_consent", "retention", "memory_forget", "new_task", "remind", "snooze", "select", "yes",
     "digest_time", "digest_toggle", "weekly_toggle", "digest_days", "quiet_hours", "notifications_toggle",
+    "snd_connect", "snd_disconnect",
 }
+
+SND_NO_URL = ("🗂️ כדי לחבר את SND צריך פעם אחת להגדיר את כתובת האפליקציה במחשב:\n"
+              "בקובץ `.env` הוסיפי שורה `SND_URL=https://...` (הכתובת שבה את נכנסת ל-SND), "
+              "ואז `docker compose up -d`.")
 
 
 @dataclass
@@ -302,6 +308,9 @@ class Router:
                                      "כדי לענות על שאלות, לסכם ולנסח טיוטות. קודי אישור וסודות לעולם לא נשלחים.\n"
                                      f"תקציב: עד ${svc.cfg.llm_daily_budget_usd:g} ליום / ${svc.cfg.llm_monthly_budget_usd:g} לחודש.")
 
+        if n in ("snd_connect", "snd_disconnect", "snd_status", "snd_view"):
+            return self._snd_command(n, a, st, res)
+
         # ---- permissions -----------------------------------------------------------------------
         if n in ("perm_read", "perm_read_send", "perm_hide", "perm_never"):
             policy = {"perm_read": "read_only", "perm_read_send": "read_send", "perm_hide": "hidden",
@@ -360,6 +369,9 @@ class Router:
         if v == "weekly":
             text, items = digest.weekly(svc)
             return Reply(text, items, spec, kind="digest")
+        if v == "snd":
+            text, items = views.snd_view(svc)
+            return Reply(text, items, spec, kind="snd")
         if v in ("waiting", "tasks", "commitments", "quotes", "client_wait", "personal", "business", "deadlines", "invoices"):
             kw: dict = {}
             title = ""
@@ -702,6 +714,12 @@ class Router:
                 + (f" · {ROLE_HE[p['role']]}" if p["role"] else "") + ". הפריטים הפתוחים עודכנו."))
         if act == "noop":
             return res.replies.append(Reply("👍"))
+        if act == "task_snd":
+            return self._snd_pick_project(a["task_id"], res)
+        if act == "snd_push":
+            return self._snd_push(a["task_id"], a.get("project_id"), a.get("scope", "studio"), a.get("project_name", ""), res)
+        if act == "snd_done":
+            return self._snd_done(a["snd_task_id"], res)
         if act == "show_chat":
             return self.show(st, {"view": "chat", "chat_jid": a["chat_jid"]}, res)
         if act == "draft_chat":
@@ -742,6 +760,113 @@ class Router:
             d = svc.approvals.cancel()
             return res.replies.append(Reply("❌ בוטל." if d else "אין טיוטה ממתינה."))
         res.replies.append(Reply("הפעולה הזו לא זמינה."))
+
+    # =====================================================================================
+    # SND (the owner's studio app)
+    def _snd_err(self, e: SndError) -> str:
+        if e.status == 401:
+            return ("🔑 SND עוד לא מכיר את המפתח. הריצי את השורה ששלחתי ב-Console של D1 "
+                    "(לשורה חדשה: *חבר SND* ואחריו המייל שלך ב-SND).")
+        if e.status == 0 and str(e) == "not configured":
+            return "SND לא מחובר. כתבי *חבר SND* (דורש PIN)."
+        return f"⚠️ לא הצלחתי להגיע ל-SND כרגע ({e.status or 'אין חיבור'}). נסי שוב עוד מעט."
+
+    def _snd_command(self, n: str, a: dict, st: ConvState, res: Result) -> None:
+        svc = self.svc
+        snd = svc.snd
+        if n == "snd_view":
+            return self.show(st, {"view": "snd"}, res)
+        if n == "snd_disconnect":
+            h = snd.disconnect()
+            svc.audit.log("owner", "snd.disconnect")
+            msg = "🔌 SND נותק. המפתח נמחק מכאן; משימות שכבר הועברו נשארות ב-SND."
+            if h:
+                msg += "\nכדי לבטל את המפתח גם ב-SND, הריצי ב-Console של D1:\n```" + snd.revoke_sql(h) + "```"
+            return res.replies.append(Reply(msg))
+        if not snd.has_url:
+            return res.replies.append(Reply(SND_NO_URL))
+        if n == "snd_connect":
+            host = snd.base_url.split("://", 1)[-1].split("/", 1)[0]
+            return self._require_pin(st, res, {"op": "snd_on", "email": a.get("email", "")},
+                                     f"🔗 *חיבור ל-SND* ({host})\n"
+                                     "מה יעבור ל-SND: רק משימות שתבחרי *📤 להעביר ל-SND* (כותרת, תאריך יעד, עדיפות "
+                                     "ופרויקט), וסימון *בוצע* בשני הכיוונים.\n"
+                                     "מה אקבל מ-SND: המשימות והפגישות של היום, לסיכום הבוקר ולתזכורות.\n"
+                                     "שום הודעה מוואטסאפ לא עוברת ל-SND בלי שתבחרי.")
+        # snd_status
+        if not snd.enabled:
+            return res.replies.append(Reply("🗂️ SND לא מחובר. כתבי *חבר SND* (דורש PIN)."))
+        try:
+            projects = snd.projects()
+        except SndError as e:
+            return res.replies.append(Reply(self._snd_err(e)))
+        linked = svc.db.scalar("SELECT COUNT(1) FROM snd_links", (), 0)
+        return res.replies.append(Reply(f"✅ מחוברת ל-SND · {len(projects)} פרויקטים פעילים · {linked} משימות שהועברו.\n"
+                                        "כתבי *SND* למשימות ולפגישות של היום."))
+
+    def _snd_pick_project(self, task_id: int, res: Result) -> None:
+        svc = self.svc
+        t = svc.tasks.get(task_id)
+        if not t:
+            return res.replies.append(Reply("הפריט לא נמצא."))
+        if not svc.snd.enabled:
+            return res.replies.append(Reply("🗂️ SND לא מחובר. כתבי *חבר SND* (דורש PIN)."))
+        if svc.snd.link_of(t.id):
+            return res.replies.append(Reply("✅ הפריט כבר נמצא ב-SND."))
+        try:
+            projects = svc.snd.projects()
+        except SndError as e:
+            return res.replies.append(Reply(self._snd_err(e)))
+        hint = " ".join(x for x in (t.project, t.client, t.chat_name, t.person_name) if x)
+
+        def matches(p: dict) -> bool:
+            names = [p.get("name") or ""] + list(p.get("clients") or [])
+            return any(len(n) >= 2 and (n in hint or (hint and hint in n)) for n in names if n)
+
+        ranked = sorted(projects, key=lambda p: not matches(p))[:12]
+        items: list[MenuItem] = []
+        for p in ranked:
+            clients = ", ".join((p.get("clients") or [])[:2])
+            label = ("⭐ " if matches(p) else "") + str(p.get("name") or "") + (f" · {clients}" if clients else "")
+            items.append(MenuItem(label, "snd_push", {"task_id": t.id, "project_id": p["id"], "scope": "project",
+                                                      "project_name": p.get("name") or ""}))
+        studio = MenuItem("🏢 בלי פרויקט (משימת סטודיו)", "snd_push", {"task_id": t.id, "scope": "studio"})
+        personal = MenuItem("🏠 אישי", "snd_push", {"task_id": t.id, "scope": "personal"})
+        items = [personal, *items, studio] if t.domain == "personal" else [*items, studio, personal]
+        lines = [f"📤 *להעביר ל-SND:* {short(t.title, 60)}", "לאיזה פרויקט?"]
+        lines += [f"{i}. {it.label}" for i, it in enumerate(items, 1)]
+        lines.append("0. ביטול")
+        return res.replies.append(Reply("\n".join(lines), items, kind="snd_projects"))
+
+    def _snd_push(self, task_id: int, project_id: str | None, scope: str, project_name: str, res: Result) -> None:
+        svc = self.svc
+        try:
+            svc.snd.push_task(task_id, project_id, scope)
+        except SndError as e:
+            if e.status == 404 and str(e) == "task not found":
+                return res.replies.append(Reply("הפריט לא נמצא."))
+            return res.replies.append(Reply(self._snd_err(e)))
+        svc.audit.log("owner", "snd.push", str(task_id))
+        where = (f"בפרויקט *{project_name}*" if project_name else "כמשימה אישית" if scope == "personal"
+                 else "כמשימת סטודיו")
+        return res.replies.append(Reply(f"✅ נוסף ל-SND {where}.\nכשתסמני *בוצע* כאן או ב-SND - זה יתעדכן בשני המקומות."))
+
+    def _snd_done(self, snd_task_id: str, res: Result) -> None:
+        svc = self.svc
+        try:
+            svc.snd.set_status(snd_task_id, "done")
+        except SndError as e:
+            return res.replies.append(Reply(self._snd_err(e) if e.status != 404 else "המשימה לא נמצאה ב-SND."))
+        row = svc.db.one("SELECT task_id FROM snd_links WHERE snd_task_id = ?", (snd_task_id,))
+        if row:
+            t = svc.tasks.get(row["task_id"])
+            if t and t.is_open:
+                svc.tasks.set_status(t.id, "done")
+            svc.db.execute("UPDATE snd_links SET local_closed = 1, snd_status = 'done', synced_at = ? WHERE task_id = ?",
+                           (now_ts(), row["task_id"]))
+        svc.db.kv_set("snd_today", None)
+        svc.audit.log("owner", "snd.done", snd_task_id)
+        return res.replies.append(Reply("✅ סומן *בוצע* ב-SND."))
 
     # =====================================================================================
     # tasks
@@ -1028,6 +1153,17 @@ class Router:
                 "📥 מנתק עכשיו את המכשיר המקושר.\n"
                 "במחשב הרץ: `docker compose logs -f bridge` וסרוק את ה-QR החדש.\n"
                 "אחרי הסריקה וואטסאפ ישלח את ההיסטוריה (זה יכול לקחת כמה דקות). כשאחזור - כתוב *דשבורד*."))
+        if op == "snd_on":
+            h = svc.snd.connect()
+            svc.audit.log("owner", "snd.connect")
+            email = then.get("email") or ""
+            msg = ("🔗 *כמעט מחוברת ל-SND*\nשלב אחרון, פעם אחת: ב-Cloudflare ← D1 ← snd ← *Console* "
+                   "הדביקי את השורה הזו והריצי:\n```" + svc.snd.insert_sql(h, email) + "```")
+            if not email:
+                msg += ("\n⚠️ החליפי את *המייל-שלך-ב-SND* במייל שאיתו את נכנסת ל-SND "
+                        "(או כתבי *חבר SND* ואחריו המייל, ואשלח שורה מוכנה).")
+            msg += "\nבשורה יש רק טביעת אצבע של המפתח, לא המפתח עצמו. אחרי זה כתבי *בדוק SND*."
+            return res.replies.append(Reply(msg))
         if op == "ai_on":
             svc.settings.set("ai_consent", True)
             svc.settings.set("ai_consent_at", now_ts())

@@ -104,6 +104,13 @@ def daily(svc: "AgentService", short_mode: bool | None = None) -> tuple[str, lis
             lines.append(f"📆 מחר: {len(tomorrow)} " + ("פגישה" if len(tomorrow) == 1 else "פגישות") + " · *אירועים*")
     _section(svc, "🧾 חשבוניות להוצאה", invoices, items, lines, limit)
     _section(svc, "🏠 אישי", personal, items, lines, limit)
+    snd = getattr(svc, "snd", None)
+    snd_today = snd.today_cached() if snd else None
+    if snd_today and (snd_today.get("tasks") or snd_today.get("meetings")):
+        from .snd import day_lines
+
+        lines += ["", "*🗂️ מ-SND היום*", *day_lines(snd_today, svc.tz, limit), "_לסימון בוצע: כתבי *SND*_"]
+        meetings += len(snd_today.get("meetings") or []) + len(snd_today.get("tasks") or [])
     if not short_mode:
         _section(svc, "📅 דדליינים השבוע", deadlines, items, lines, limit)
         mentions = svc.store.messages(since=day0 - 86400, limit=40)

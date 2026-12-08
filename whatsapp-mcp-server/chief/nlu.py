@@ -111,6 +111,12 @@ rule("short_mode", r"^(?:(כבה|בטל|הפסק)\s+)?(?:מצב קצר|תשוב�
 rule("notifications_toggle", r"^(?:(כבה|בטל|השתק|הפעל|הדלק)\s+(?:את\s+)?(?:ה)?התראות|notifications\s+(on|off))$")
 rule("retention", r"(?:שמור|שמירת)\s+(?:הודעות\s+)?(?:ל|למשך\s+)?(30|60|90|הכל|הכול|all)\s*(?:יום|ימים|days)?|מחק\s+הודעות\s+(?:ישנות\s+)?מ(?:עבר\s+ל)?-?\s*(30|60|90)\s*(?:יום|ימים)")
 rule("ai_consent", r"^(?:(הפעל|אשר|אפשר|כבה|בטל|השבת)\s+(?:את\s+)?(?:ה)?(?:ai|AI|בינה מלאכותית|claude|קלוד|ספק (?:ה)?ai|מודל))$")
+# SND (the owner's studio app, chief/snd.py)
+SND = r"(?:snd|אס אן די|אס.אנ.די)"
+rule("snd_connect", r"^(?:חבר|חברי|הפעל|הפעילי|התחבר ל|תחבר)\s*(?:את\s+)?(?:ה)?-?" + SND + r"(?:\s+(\S+@\S+))?$")
+rule("snd_disconnect", r"^(?:נתק|נתקי|כבה|כבי|הפסק)\s+(?:את\s+)?(?:ה)?(?:חיבור\s+(?:ל|ה)?-?)?" + SND + r"$")
+rule("snd_status", r"^(?:בדוק|בדקי|סטטוס|מצב)\s+(?:ה)?(?:חיבור\s+(?:ל|ה)?-?)?" + SND + r"$")
+rule("snd_view", r"^(?:" + SND + r"(?:\s+היום)?|מה\s+(?:יש|מחכה)\s+(?:לי\s+)?ב-?" + SND + r"(?:\s+היום)?|משימות\s+(?:ב|מ)-?" + SND + r")$")
 
 # --- permissions ---------------------------------------------------------------------
 rule("perm_read_send", r"^(?:אפשר|תן|הפעל)\s+(?:גם\s+)?(?:שליחה|לשלוח)\s+(?:ל|אל|בקבוצה|בצ'?אט)\s*-?\s*(.+)$")
@@ -205,6 +211,8 @@ def parse(text: str, agent_prefix: str = "") -> Intent:
             args["days"] = 0 if v in ("הכל", "הכול", "all") else int(v)
         elif name == "ai_consent":
             args["on"] = groups[0] in ("הפעל", "אשר", "אפשר")
+        elif name == "snd_connect":
+            args["email"] = (groups[0] or "").strip().lower() if groups else ""
         elif name in ("perm_read_send", "perm_read", "perm_hide", "perm_never"):
             args["name"] = _strip_punct(groups[0])
         elif name in ("memory_forget", "memory_remember", "new_task", "new_invoice", "new_event", "remind", "snooze", "edit", "documents",

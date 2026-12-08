@@ -15,6 +15,7 @@ import logging
 import signal
 import threading
 import time
+from pathlib import Path
 
 from .agent import Agent
 from .approvals import Approvals
@@ -30,6 +31,7 @@ from .notify import Notifier
 from .providers import WhatsAppDataProvider, make_provider
 from .router import CHUNK, Reply, Result, Router
 from .scheduler import Scheduler
+from .snd import Snd
 from .timeutil import fmt_when, now_ts
 
 log = logging.getLogger("chief.service")
@@ -58,6 +60,8 @@ class AgentService(Core):
         self.agent = Agent(self)
         self.router = Router(self)
         self.scheduler = Scheduler(self)
+        self.snd = Snd(self.db, self.settings, self.tasks, self.tz, cfg.snd_url,
+                       Path(cfg.snd_token_file) if cfg.snd_token_file else cfg.data_dir / "private" / "snd_agent_token")
         self.perms.on_change = self._on_policy_change
         self._lock = threading.RLock()
         self._stop = threading.Event()
@@ -189,6 +193,10 @@ class AgentService(Core):
             self.notifier.from_tasks(st.new_urgent or [])
             self.notifier.proactive()
             out["jobs"] = self._process_jobs()
+        try:
+            out["snd"] = self.snd.tick(self.notifier)
+        except Exception:
+            log.exception("SND sync failed")
         try:
             self.media.enqueue_new()
             out["media"] = self.media.process_pending()

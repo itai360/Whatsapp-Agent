@@ -54,7 +54,7 @@ def visible_sql(col: str, default_policy: str) -> str:
 
 # every table keyed by chat_jid that holds data derived from a chat's messages
 DERIVED_BY_CHAT = ("chat_profile", "project_chats", "plan_rounds", "design_changes", "decisions", "finance_items",
-                   "doc_meta", "personal_items")
+                   "doc_meta", "personal_items", "snd_links")
 
 
 def chat_media_dir(media_dir: Path, chat_jid: str) -> Path:

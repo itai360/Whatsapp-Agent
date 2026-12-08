@@ -72,6 +72,7 @@ Modules:
 | `approvals.py` | Draft cards, 6-digit one-time codes (hashed, 10 min, 3 wrong attempts lock), HMAC signing shared with the bridge, re-check of policy at send time, supersede on edit |
 | `media.py`, `extract_worker.py` | Downloads via the bridge, text extraction in a separate `python -I` process with CPU/memory limits and timeout, optional local Whisper and Tesseract |
 | `memory.py` | preference / fact / inference memories, listable and deletable |
+| `snd.py` | Optional link to the owner's SND app over its private `/api/agent/*` API: send a chosen task to a project (once, `external_ref`), two-way done sync, today's SND tasks and meetings in the digest and the `SND` view, meeting reminders. PIN to connect; token in a 0600 file, only its hash leaves |
 | `llm.py`, `agent.py` | Swappable provider (Anthropic default, fake for tests), consent/credential/budget gate, tool-using agent with narrow permission-filtered tools |
 | `core.py`, `mcp_tools.py` | Secret-free core shared with the MCP server; 29 MCP tools |
 | `audit.py`, `settings.py`, `db.py`, `migrations/` | Audit log, runtime settings changed from chat, migrations |

@@ -33,6 +33,8 @@ DEFAULTS: dict[str, Any] = {
     "retention_days": 0,  # 0 = keep everything
     "ai_consent": False,  # no data goes to an external AI provider until True
     "ai_consent_at": 0,
+    "snd_enabled": False,  # the link to the owner's SND app (chief/snd.py), turned on with the PIN
+    "snd_connected_at": 0,
     "pin_hash": "",
     "language": "he",
 }
@@ -102,6 +104,7 @@ def _validate(key: str, value: Any) -> None:
     elif key == "retention_days":
         if value not in (0, 30, 60, 90):
             raise ValueError("retention_days must be 0 (all), 30, 60 or 90")
-    elif key in ("digest_enabled", "weekly_enabled", "short_mode", "notifications_enabled", "ai_consent"):
+    elif key in ("digest_enabled", "weekly_enabled", "short_mode", "notifications_enabled", "ai_consent",
+                 "snd_enabled"):
         if not isinstance(value, bool):
             raise ValueError(f"{key} must be boolean")
