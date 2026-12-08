@@ -138,6 +138,39 @@ class Projects:
         hits = [r["id"] for r in rows if any(k in text for k in json.loads(r["keywords"] or "[]") if len(k) >= 3)]
         return hits[0] if len(hits) == 1 else None
 
+    def match_text(self, text: str) -> int | None:
+        """The one active project whose name, client or keywords appear in free text, else None."""
+        t = text or ""
+        if not t.strip():
+            return None
+        hits = []
+        for r in self.db.query("SELECT id, name, client_name, keywords FROM projects WHERE status = 'active'"):
+            name = re.sub(r"^(?:פרויקט|פרוייקט)\s+", "", r["name"] or "")
+            words = [w for w in json.loads(r["keywords"] or "[]") if len(w) >= 3]
+            if (name and name in t) or (r["client_name"] and len(r["client_name"]) >= 3 and r["client_name"] in t) \
+                    or any(re.search(r"(?:^|[\s,.:;\-(])(?:[הבלומש]|מה)?" + re.escape(w) + r"(?=$|[\s,.:;\-)?!])", t)
+                           for w in words):
+                hits.append(r["id"])
+        return hits[0] if len(hits) == 1 else None
+
+    def client_chat(self, pid: int) -> str:
+        """Where a message to the client goes: a confirmed chat marked as the client, else the project's only
+        private chat, else its only group. "" when it is not clear."""
+        jids = self.chats(pid, include_suggested=False)
+        if not jids:
+            return ""
+        if self.domains:
+            clients = [j for j in jids if (self.domains.profile(j) or {}).get("role") == "client"]
+            if len(clients) == 1:
+                return clients[0]
+        private = [j for j in jids if not j.endswith("@g.us")]
+        groups = [j for j in jids if j.endswith("@g.us")]
+        if len(private) == 1 and not groups:
+            return private[0]
+        if len(groups) == 1:
+            return groups[0]
+        return ""
+
     def assign_tasks(self, chat_jid: str | None = None) -> int:
         """Open tasks without a project get their chat's project (or the one their words name)."""
         where = "t.project_id IS NULL AND t.chat_jid IS NOT NULL AND t.chat_jid != '' AND t.status NOT IN " \

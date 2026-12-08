@@ -41,14 +41,18 @@ LABELS_HE = {
 }
 
 
+# what the owner told the assistant herself (meeting summaries) - not a chat, always hers to see
+OWNER_NOTES = "owner:notes"
+
+
 def visible_sql(col: str, default_policy: str) -> str:
     """SQL predicate: chat `col` is readable by the agent. `default_policy` is
     validated in config to be one of the fixed policy names, so inlining it
     is safe."""
     assert default_policy in POLICIES
     return (
-        f"COALESCE((SELECT p.policy FROM chat_policy p WHERE p.jid = {col}), '{default_policy}') "
-        f"IN ('read_only','read_send')"
+        f"({col} = '{OWNER_NOTES}' OR COALESCE((SELECT p.policy FROM chat_policy p WHERE p.jid = {col}), "
+        f"'{default_policy}') IN ('read_only','read_send'))"
     )
 
 
@@ -85,6 +89,8 @@ class Permissions:
 
     # -- read -------------------------------------------------------------------
     def get(self, jid: str) -> str:
+        if jid == OWNER_NOTES:
+            return "read_only"
         row = self.db.one("SELECT policy FROM chat_policy WHERE jid = ?", (jid,))
         return row[0] if row else self.default_policy
 

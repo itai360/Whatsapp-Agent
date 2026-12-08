@@ -18,7 +18,7 @@ import re
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Callable
 
-from . import digest, views
+from . import digest, meeting_views, views
 from .channels.base import Inbound
 from .conversation import ConvState, MenuItem
 from .dates import parse_deadline, parse_when
@@ -37,6 +37,9 @@ log = logging.getLogger("chief.router")
 PAGE = views.PAGE
 CHUNK = 3500
 ELEVATION_SECONDS = 15 * 60
+# phase 4+ screens live in their own modules; each lists the intents, menu actions and views it handles
+EXTENSIONS = (meeting_views,)
+
 STATE_CHANGING = {
     "approve", "task_done", "task_dismiss", "task_status", "perm_read", "perm_read_send", "perm_hide", "perm_never",
     "send_to", "edit", "ai_consent", "retention", "memory_forget", "new_task", "remind", "snooze", "select", "yes",
@@ -314,6 +317,10 @@ class Router:
                  "decisions"):
             return self._project_command(n, a, st, res, inb)
 
+        for ext in EXTENSIONS:
+            if n in ext.INTENTS:
+                return ext.intent(self, n, dict(a, _text=it.text), st, res, inb)
+
         # ---- permissions -----------------------------------------------------------------------
         if n in ("perm_read", "perm_read_send", "perm_hide", "perm_never"):
             policy = {"perm_read": "read_only", "perm_read_send": "read_send", "perm_hide": "hidden",
@@ -393,6 +400,10 @@ class Router:
             else:
                 text, items = pv.finance_view(svc, spec.get("project_id"))
             return Reply(text, items, spec, kind=v)
+        for ext in EXTENSIONS:
+            if v in ext.VIEWS:
+                text, items = ext.render_view(svc, spec)
+                return Reply(text, items, spec, kind=v)
         if v in ("waiting", "tasks", "commitments", "quotes", "client_wait", "personal", "business", "deadlines", "invoices"):
             kw: dict = {}
             title = ""
@@ -740,6 +751,11 @@ class Router:
                 + (f" · {ROLE_HE[p['role']]}" if p["role"] else "") + ". הפריטים הפתוחים עודכנו."))
         if act == "noop":
             return res.replies.append(Reply("👍"))
+        if act == "show":
+            return self.show(st, dict(a["spec"]), res)
+        for ext in EXTENSIONS:
+            if act in ext.ACTIONS:
+                return ext.action(self, act, a, st, res)
         if act in ("project_open", "project_status", "project_stage_menu", "project_stage", "project_chats",
                    "project_close_menu", "project_link_pick", "change", "change_set", "change_resolve", "change_ask"):
             return self._project_action(act, a, st, res)

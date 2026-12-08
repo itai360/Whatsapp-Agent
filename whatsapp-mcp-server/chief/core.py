@@ -17,6 +17,8 @@ from .calendar_events import Calendar
 from .config import Config
 from .db import Database
 from .design import Design
+from .knowledge import Knowledge
+from .meetings import Meetings
 from .domains import Domains
 from .memory import Memory
 from .notify import Reminders
@@ -51,6 +53,9 @@ class Core:
         self.calendar = Calendar(self.db, self.perms, self.tz, cfg.google_calendar_account)
         self.projects = Projects(self.db, self.perms, self.store, self.domains, self.tasks)
         self.design = Design(self.db, self.perms, self.store, self.projects, self.tz)
+        self.knowledge = Knowledge(self.db, self.perms, self.projects)
+        self.meetings = Meetings(self.db, self.perms, self.store, self.projects, self.design, self.tasks, self.settings,
+                                 self.tz)
 
     def connection_status(self) -> dict:
         """Connection state as the bridge last recorded it in the database

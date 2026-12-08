@@ -84,6 +84,15 @@ def space_of(text: str) -> str:
     return m.group(1) if m else ""
 
 
+def item_subject(text: str) -> str:
+    """"אריח באמבטיה": what a decision is about - a later decision on the same subject replaces it."""
+    item = item_of(text)
+    if not item:
+        return ""
+    space = space_of(text)
+    return f"{item} ב{space}" if space else item
+
+
 def plan_set_of(text: str) -> str:
     for name, rx in PLAN_SETS.items():
         if re.search(rx, text or "", re.IGNORECASE):
@@ -199,7 +208,7 @@ class Design:
 
     # -- decisions -------------------------------------------------------------------------
     def _decision(self, m, text: str, pid: int | None) -> None:
-        subject = item_of(text)
+        subject = item_subject(text)
         if not subject:
             after = DECIDE.split(text, 1)[-1]
             subject = " ".join(re.findall(r"[֐-׿A-Za-z0-9'\"]+", after)[:3])

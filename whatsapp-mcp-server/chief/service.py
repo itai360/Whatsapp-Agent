@@ -45,12 +45,13 @@ class AgentService(Core):
         super().__init__(cfg)
         self.extractor = Extractor(self.db, self.store, self.tasks, self.perms, self.tz)
         self.extractor.calendar = self.calendar
-        self.extractor.analyzers = [self.design]
+        self.extractor.analyzers = [self.design, self.knowledge]
         self.conv = Conversation(self.db)
         self.notifier = Notifier(self.db, self.settings, self.tasks, self.tz)
         self.notifier.calendar = self.calendar
         self.projects.notifier = self.notifier
         self.design.notifier = self.notifier
+        self.meetings.notifier = self.notifier
         self.notifier.armed_since()  # first start: history is not "new"
         self.provider = provider or make_provider(cfg, self.db)
         self.channel = channel or make_channel(cfg, self.db, self.provider)
@@ -202,6 +203,10 @@ class AgentService(Core):
             out["extracted"] = st.created
             self.projects.suggest()
             self.projects.assign_tasks()
+            try:
+                out["meetings"] = self.meetings.tick()
+            except Exception:
+                log.exception("meeting prep failed")
             self.notifier.from_tasks(st.new_urgent or [])
             self.notifier.proactive()
             out["jobs"] = self._process_jobs()
