@@ -45,9 +45,12 @@ class AgentService(Core):
         super().__init__(cfg)
         self.extractor = Extractor(self.db, self.store, self.tasks, self.perms, self.tz)
         self.extractor.calendar = self.calendar
+        self.extractor.analyzers = [self.design]
         self.conv = Conversation(self.db)
         self.notifier = Notifier(self.db, self.settings, self.tasks, self.tz)
         self.notifier.calendar = self.calendar
+        self.projects.notifier = self.notifier
+        self.design.notifier = self.notifier
         self.notifier.armed_since()  # first start: history is not "new"
         self.provider = provider or make_provider(cfg, self.db)
         self.channel = channel or make_channel(cfg, self.db, self.provider)
@@ -167,7 +170,14 @@ class AgentService(Core):
     def send_notification(self, n: dict) -> None:
         items = []
         text = n["text"]
-        if n.get("task_id"):
+        try:
+            extra = json.loads(n.get("data") or "{}") if isinstance(n.get("data"), str) else (n.get("data") or {})
+        except ValueError:
+            extra = {}
+        if extra.get("items"):
+            items = [MenuItem(label, action, args) for label, action, args in extra["items"]]
+            text += "\n" + "\n".join(f"{i}. {it.label}" for i, it in enumerate(items, 1))
+        elif n.get("task_id"):
             t = self.tasks.get(n["task_id"])
             if t:
                 items = _notification_items(t)
@@ -190,6 +200,8 @@ class AgentService(Core):
             self.extractor.own_ids = self._own_ids()
             st = self.extractor.run()
             out["extracted"] = st.created
+            self.projects.suggest()
+            self.projects.assign_tasks()
             self.notifier.from_tasks(st.new_urgent or [])
             self.notifier.proactive()
             out["jobs"] = self._process_jobs()

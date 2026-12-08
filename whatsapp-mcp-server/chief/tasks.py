@@ -86,6 +86,7 @@ class Task:
     updated_at: int
     details: dict | None = None
     domain: str = "business"
+    project_id: int | None = None
 
     @property
     def is_open(self) -> bool:
@@ -108,6 +109,7 @@ def _row(r) -> Task:
         origin=r["origin"], manual_lock=bool(r["manual_lock"]), resolution_hint=r["resolution_hint"] or "",
         closed_at=r["closed_at"], snoozed_until=r["snoozed_until"], updated_at=r["updated_at"],
         details=_details(r), domain=_col(r, "domain", "business") or "business",
+        project_id=_col(r, "project_id"),
     )
 
 
@@ -228,11 +230,15 @@ class Tasks:
     def list(self, *, statuses: tuple[str, ...] | None = OPEN_STATUSES, kinds: tuple[str, ...] | None = None,
              chat_jid: str | None = None, waiting_longer_than: int | None = None, due_before: int | None = None,
              min_priority: str | None = None, query: str | None = None, include_snoozed: bool = False,
-             domain: str | None = None, limit: int = 50, offset: int = 0) -> list[Task]:
+             domain: str | None = None, project_id: int | None = None, limit: int = 50,
+             offset: int = 0) -> list[Task]:
         where, params = [self._vis()], []
         if domain:
             where.append("t.domain = ?")
             params.append(domain)
+        if project_id is not None:
+            where.append("t.project_id = ?")
+            params.append(project_id)
         if statuses:
             where.append(f"t.status IN ({','.join('?' * len(statuses))})")
             params += list(statuses)

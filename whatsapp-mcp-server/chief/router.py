@@ -41,7 +41,7 @@ STATE_CHANGING = {
     "approve", "task_done", "task_dismiss", "task_status", "perm_read", "perm_read_send", "perm_hide", "perm_never",
     "send_to", "edit", "ai_consent", "retention", "memory_forget", "new_task", "remind", "snooze", "select", "yes",
     "digest_time", "digest_toggle", "weekly_toggle", "digest_days", "quiet_hours", "notifications_toggle",
-    "snd_connect", "snd_disconnect",
+    "snd_connect", "snd_disconnect", "project_new", "project_link", "project_rounds",
 }
 
 SND_NO_URL = ("🗂️ כדי לחבר את SND צריך פעם אחת להגדיר את כתובת האפליקציה במחשב:\n"
@@ -310,6 +310,9 @@ class Router:
 
         if n in ("snd_connect", "snd_disconnect", "snd_status", "snd_view"):
             return self._snd_command(n, a, st, res)
+        if n in ("projects", "project_new", "project_card", "project_link", "project_rounds", "autocad", "changes",
+                 "decisions"):
+            return self._project_command(n, a, st, res, inb)
 
         # ---- permissions -----------------------------------------------------------------------
         if n in ("perm_read", "perm_read_send", "perm_hide", "perm_never"):
@@ -372,6 +375,24 @@ class Router:
         if v == "snd":
             text, items = views.snd_view(svc)
             return Reply(text, items, spec, kind="snd")
+        if v in ("projects", "project", "changes", "change", "autocad", "decisions", "finance"):
+            from . import project_views as pv
+
+            if v == "projects":
+                text, items = pv.project_list(svc)
+            elif v == "project":
+                text, items = pv.project_card(svc, int(spec["project_id"]))
+            elif v == "changes":
+                text, items = pv.changes_view(svc, spec.get("project_id"))
+            elif v == "change":
+                text, items = pv.change_detail(svc, int(spec["change_id"]))
+            elif v == "autocad":
+                text, items = pv.autocad_view(svc, int(spec["project_id"]))
+            elif v == "decisions":
+                text, items = pv.decisions_view(svc, spec.get("project_id"), spec.get("q", ""))
+            else:
+                text, items = pv.finance_view(svc, spec.get("project_id"))
+            return Reply(text, items, spec, kind=v)
         if v in ("waiting", "tasks", "commitments", "quotes", "client_wait", "personal", "business", "deadlines", "invoices"):
             kw: dict = {}
             title = ""
@@ -393,6 +414,11 @@ class Router:
                 if spec.get("today"):
                     kw["due_before"] = start_of_local_day(svc.tz) + 86400
                     title = "📅 *משימות להיום*"
+                if spec.get("project_id"):
+                    kw["project_id"] = int(spec["project_id"])
+                    kw["kinds"] = None
+                    p = svc.projects.get(kw["project_id"])
+                    title = f"✅ *משימות · {p['name'] if p else 'פרויקט'}*"
             elif v == "commitments":
                 kw["kinds"] = ("commitment",)
                 title = "🤝 *הבטחות שלך*"
@@ -714,6 +740,9 @@ class Router:
                 + (f" · {ROLE_HE[p['role']]}" if p["role"] else "") + ". הפריטים הפתוחים עודכנו."))
         if act == "noop":
             return res.replies.append(Reply("👍"))
+        if act in ("project_open", "project_status", "project_stage_menu", "project_stage", "project_chats",
+                   "project_close_menu", "project_link_pick", "change", "change_set", "change_resolve", "change_ask"):
+            return self._project_action(act, a, st, res)
         if act == "task_snd":
             return self._snd_pick_project(a["task_id"], res)
         if act == "snd_push":
@@ -760,6 +789,175 @@ class Router:
             d = svc.approvals.cancel()
             return res.replies.append(Reply("❌ בוטל." if d else "אין טיוטה ממתינה."))
         res.replies.append(Reply("הפעולה הזו לא זמינה."))
+
+    # =====================================================================================
+    # projects and design work
+    def _pick_project(self, name: str, res: Result, then: str = "project") -> dict | None:
+        """One project by name; with several, a menu to choose; with none, a short answer."""
+        svc = self.svc
+        rows = svc.projects.find(name)
+        if len(rows) == 1:
+            return rows[0]
+        if not rows:
+            res.replies.append(Reply(f"לא מצאתי פרויקט בשם \"{name}\". *פרויקטים* לרשימה, או *פרויקט חדש {name}*."))
+            return None
+        items = [MenuItem(r["name"], "view", {"view": then, "project_id": r["id"]}) for r in rows]
+        res.replies.append(Reply("לאיזה פרויקט?\n" + "\n".join(f"{i}. {it.label}" for i, it in enumerate(items, 1)),
+                                 items))
+        return None
+
+    def _only_project(self, res: Result, then: str) -> dict | None:
+        rows = self.svc.projects.list(statuses=("active",))
+        if len(rows) == 1:
+            return rows[0]
+        if not rows:
+            res.replies.append(Reply("אין עדיין פרויקטים פעילים. *פרויקטים* או *פרויקט חדש* שם."))
+            return None
+        items = [MenuItem(r["name"], "view", {"view": then, "project_id": r["id"]}) for r in rows[:15]]
+        res.replies.append(Reply("לאיזה פרויקט?\n" + "\n".join(f"{i}. {it.label}" for i, it in enumerate(items, 1)),
+                                 items))
+        return None
+
+    def _project_command(self, n: str, a: dict, st: ConvState, res: Result, inb: Inbound) -> None:
+        svc = self.svc
+        if n == "projects":
+            return self.show(st, {"view": "projects"}, res)
+        if n == "project_new":
+            name = a.get("arg", "")
+            if not name:
+                return res.replies.append(Reply("איך לקרוא לפרויקט? למשל: *פרויקט חדש וילה הרצליה*"))
+            same = [r for r in svc.projects.find(name) if r["name"] == name]
+            pid = same[0]["id"] if same else svc.projects.create(name)
+            if same and same[0]["status"] != "active":
+                svc.projects.set_status(pid, "active")
+            svc.audit.log("owner", "project.create", str(pid))
+            res.replies.append(Reply(f"📁 הפרויקט *{name}* פתוח.\nכדי שאדע מה קורה בו: *שייכי את* (שם הצ'אט) "
+                                     f"*לפרויקט {name}*"))
+            return self.show(st, {"view": "project", "project_id": pid}, res)
+        if n == "project_card":
+            rows = svc.projects.find(a.get("arg", ""))
+            if not rows and re.match(r"^מה (?:המצב|הסטטוס)", inb.text or ""):
+                return self._ask(inb.text, st, res)  # "מה המצב עם נועה" is a question, not a project
+            p = self._pick_project(a.get("arg", ""), res)
+            return self.show(st, {"view": "project", "project_id": p["id"]}, res) if p else None
+        if n == "project_link":
+            p = self._pick_project(a["arg2"], res)
+            if not p:
+                return None
+            chats = svc.perms.find_chats(a["arg"], limit=6)
+            if not chats:
+                return res.replies.append(Reply(f"לא מצאתי צ'אט בשם \"{a['arg']}\"."))
+            exact = [c for c in chats if c.name == a["arg"]]
+            if len(exact) == 1 or len(chats) == 1:
+                c = (exact or chats)[0]
+                return self._project_action("project_link_pick", {"project_id": p["id"], "jid": c.jid, "name": c.name},
+                                            st, res)
+            items = [MenuItem(c.name or c.jid, "project_link_pick", {"project_id": p["id"], "jid": c.jid, "name": c.name})
+                     for c in chats]
+            return res.replies.append(Reply("איזה צ'אט?\n" + "\n".join(f"{i}. {it.label}" for i, it in enumerate(items, 1)),
+                                            items))
+        if n == "project_rounds":
+            p = self._pick_project(a["arg"], res)
+            if p:
+                svc.projects.set_rounds(p["id"], a["n"] or None)
+                res.replies.append(Reply(f"🔁 *{p['name']}*: {a['n']} סבבי תיקונים בחוזה. אתריע אם נעבור אותם."))
+            return None
+        if n in ("autocad", "changes"):
+            view = n
+            if a.get("arg"):
+                p = self._pick_project(a["arg"], res, then=view)
+            elif n == "changes":
+                return self.show(st, {"view": "changes", "project_id": None}, res)
+            else:
+                p = self._only_project(res, view)
+            return self.show(st, {"view": view, "project_id": p["id"]}, res) if p else None
+        if n == "decisions":
+            if a.get("q"):
+                q = a["q"]
+                rows = svc.projects.find(q)
+                if rows and len(rows) == 1:
+                    return self.show(st, {"view": "decisions", "project_id": rows[0]["id"]}, res)
+                q2 = q[1:] if q.startswith("ה") and len(q) > 3 else q
+                qq = q if svc.design.decisions(None, query=q) else q2
+                return self.show(st, {"view": "decisions", "project_id": None, "q": qq}, res)
+            if a.get("arg"):
+                p = self._pick_project(a["arg"], res, then="decisions")
+                return self.show(st, {"view": "decisions", "project_id": p["id"]}, res) if p else None
+            return self.show(st, {"view": "decisions", "project_id": None}, res)
+
+    def _project_action(self, act: str, a: dict, st: ConvState, res: Result) -> None:
+        svc = self.svc
+        from . import project_views as pv
+
+        if act == "project_open":
+            return self.show(st, {"view": "project", "project_id": a["project_id"]}, res)
+        if act == "project_status":
+            p = svc.projects.get(a["project_id"])
+            if not p:
+                return res.replies.append(Reply("הפרויקט לא נמצא."))
+            svc.projects.set_status(p["id"], a["status"])
+            svc.audit.log("owner", "project.status", f"{p['id']}:{a['status']}")
+            msg = {"active": f"✅ *{p['name']}* פעיל.", "rejected": "👍 הבנתי, זה לא פרויקט. לא אציע אותו שוב.",
+                   "paused": f"⏸️ *{p['name']}* מושהה.", "done": f"🏁 *{p['name']}* הסתיים. כל הכבוד!"}[a["status"]]
+            res.replies.append(Reply(msg))
+            if a["status"] == "active":
+                return self.show(st, {"view": "project", "project_id": p["id"]}, res)
+            return None
+        if act == "project_stage_menu":
+            text, items = pv.stage_menu(a["project_id"])
+            return res.replies.append(Reply(text, items))
+        if act == "project_stage":
+            svc.projects.set_stage(a["project_id"], a["stage"])
+            return res.replies.append(Reply(f"🏷️ השלב עודכן: *{a['stage']}*"))
+        if act == "project_close_menu":
+            pid = a["project_id"]
+            items = [MenuItem("⏸️ השהי", "project_status", {"project_id": pid, "status": "paused"}),
+                     MenuItem("🏁 הפרויקט הסתיים", "project_status", {"project_id": pid, "status": "done"})]
+            return res.replies.append(Reply("מה לעשות עם הפרויקט?\n1. ⏸️ השהי\n2. 🏁 הפרויקט הסתיים", items))
+        if act == "project_chats":
+            jids = svc.projects.chats(a["project_id"])
+            if not jids:
+                p = svc.projects.get(a["project_id"]) or {"name": ""}
+                return res.replies.append(Reply(f"אין צ'אטים מקושרים. *שייכי את* (שם הצ'אט) *לפרויקט {p['name']}*"))
+            items = [MenuItem(svc.store.chat_name(j) or j, "show_chat", {"chat_jid": j}) for j in jids[:15]]
+            return res.replies.append(Reply("💬 *הצ'אטים של הפרויקט*\n" + "\n".join(
+                f"{i}. {it.label}" for i, it in enumerate(items, 1)), items))
+        if act == "project_link_pick":
+            svc.projects.link(a["project_id"], a["jid"], "confirmed", "owner")
+            p = svc.projects.get(a["project_id"])
+            if p and p["status"] == "suggested":
+                svc.projects.set_status(p["id"], "active")
+            svc.audit.log("owner", "project.link", str(a["project_id"]))
+            return res.replies.append(Reply(f"🔗 *{a.get('name') or svc.store.chat_name(a['jid'])}* שויך ל*{p['name']}*."))
+        if act == "change":
+            return self.show(st, {"view": "change", "change_id": a["change_id"]}, res)
+        c = svc.design.get(a["change_id"])
+        if not c:
+            return res.replies.append(Reply("השינוי לא נמצא."))
+        if act == "change_set":
+            svc.design.set_status(c["id"], a["status"])
+            from .design import STATUS_HE as CH
+
+            return res.replies.append(Reply(f"✅ {c['item'] or 'השינוי'}: *{CH[a['status']]}*"))
+        if act == "change_resolve":
+            svc.design.resolve(c["id"], a["keep"])
+            return res.replies.append(Reply({"new": "✅ עודכן: הבקשה החדשה בתוקף, הקודמת הוחלפה.",
+                                             "old": "✅ עודכן: הבקשה הקודמת בתוקף, החדשה נדחתה.",
+                                             "ask": "❓ סימנתי את שתיהן כדורשות בירור."}[a["keep"]]))
+        if act == "change_ask":
+            who = (c["requested_by"] or svc.store.chat_name(c["chat_jid"]) or "").split()[0:1]
+            first = who[0] if who else ""
+            what = " ".join(x for x in (c["item"], f"ב{c['space']}" if c["space"] else "") if x)
+            old = svc.design.get(c["contradicts_id"]) if c["contradicts_id"] else None
+            if old:
+                text = (f"היי{(' ' + first) if first else ''}, רק לוודא לגבי {what}: קודם עלה \"{short(old['request'], 80)}\" "
+                        f"ועכשיו \"{short(c['request'], 80)}\". מה הכיוון הסופי? 🙏")
+            else:
+                text = (f"היי{(' ' + first) if first else ''}, רק לוודא לגבי {what}: \"{short(c['request'], 100)}\" - "
+                        "הבנתי נכון? 🙏")
+            svc.design.set_status(c["id"], "needs_clarification")
+            return self._make_draft(c["chat_jid"], text, svc.store.chat_name(c["chat_jid"]), res)
+        return None
 
     # =====================================================================================
     # SND (the owner's studio app)

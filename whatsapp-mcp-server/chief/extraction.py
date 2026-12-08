@@ -130,6 +130,7 @@ class Extractor:
         self.perms = perms
         self.tz = tz
         self.calendar = None  # set by the agent service (calendar_events.Calendar)
+        self.analyzers: list = []  # set by the agent service: design work, finance, personal life, leads
 
     def run(self, batch: int = 300) -> ExtractStats:
         st = ExtractStats(new_urgent=[])
@@ -165,6 +166,11 @@ class Extractor:
             self._outgoing(m, text, st)
         else:
             self._incoming(m, text, st)
+        for a in self.analyzers:
+            try:
+                a.process(m, text)
+            except Exception:  # one analyzer never stops the others or the extraction cursor
+                log.exception("analyzer %s failed", type(a).__name__)
 
     def _event(self, m: Msg, text: str, st: ExtractStats) -> None:
         """A meeting / event with an explicit time -> a calendar suggestion (never added by itself)."""

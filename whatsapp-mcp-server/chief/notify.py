@@ -7,6 +7,8 @@ the owner set explicitly always fire on time, even during quiet hours.
 
 from __future__ import annotations
 
+import json
+
 from .db import Database
 from .extraction import short
 from .settings import Settings
@@ -64,7 +66,8 @@ class Notifier:
 
     # -- creation -------------------------------------------------------------------------
     def add(self, kind: str, text: str, dedupe_key: str, task_id: int | None = None, chat_jid: str = "",
-            urgent: bool = False, send_after: int = 0, level: str | None = None) -> int | None:
+            urgent: bool = False, send_after: int = 0, level: str | None = None,
+            data: dict | None = None) -> int | None:
         """level: critical (always, even past the daily cap) / high / normal / low
         (low never pushes - it waits for the digest)."""
         level = level or ("critical" if urgent else "high")
@@ -74,8 +77,9 @@ class Notifier:
             return None
         cur = self.db.execute(
             "INSERT OR IGNORE INTO notifications(kind, dedupe_key, chat_jid, task_id, text, urgent, status, created_at, "
-            "send_after, level) VALUES (?,?,?,?,?,?, 'pending', ?, ?, ?)",
-            (kind, dedupe_key, chat_jid, task_id, text, 1 if level == "critical" else 0, now_ts(), send_after, level))
+            "send_after, level, data) VALUES (?,?,?,?,?,?, 'pending', ?, ?, ?, ?)",
+            (kind, dedupe_key, chat_jid, task_id, text, 1 if level == "critical" else 0, now_ts(), send_after, level,
+             json.dumps(data, ensure_ascii=False) if data else ""))
         return cur.lastrowid if cur.rowcount else None
 
     def armed_since(self) -> int:

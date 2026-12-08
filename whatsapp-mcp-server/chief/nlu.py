@@ -117,6 +117,16 @@ rule("snd_connect", r"^(?:חבר|חברי|הפעל|הפעילי|התחבר ל|ת
 rule("snd_disconnect", r"^(?:נתק|נתקי|כבה|כבי|הפסק)\s+(?:את\s+)?(?:ה)?(?:חיבור\s+(?:ל|ה)?-?)?" + SND + r"$")
 rule("snd_status", r"^(?:בדוק|בדקי|סטטוס|מצב)\s+(?:ה)?(?:חיבור\s+(?:ל|ה)?-?)?" + SND + r"$")
 rule("snd_view", r"^(?:" + SND + r"(?:\s+היום)?|מה\s+(?:יש|מחכה)\s+(?:לי\s+)?ב-?" + SND + r"(?:\s+היום)?|משימות\s+(?:ב|מ)-?" + SND + r")$")
+# projects and design work (chief/projects.py, chief/design.py)
+PRJ = r"(?:ה)?(?:פרויקט|פרוייקט)"
+rule("project_new", r"^(?:פרויקט חדש|פתחי פרויקט|פתח פרויקט|צרי פרויקט|צור פרויקט|הוסיפי פרויקט|הוסף פרויקט)\s*[:\-]?\s*(.+)$")
+rule("project_link", r"^(?:שייכי|שייך|קשרי|קשר|צרפי|צרף)\s+(?:את\s+)?(?:ה(?:צ'?אט|קבוצה)\s+(?:של\s+|עם\s+)?)?(.+?)\s+(?:ל|אל\s+)" + PRJ + r"\s+(.+)$")
+rule("project_rounds", r"^(?:סבבים|סבבי תיקונים|מספר סבבים)\s+(?:ב|ל)?(?:" + PRJ + r"\s+)?(.+?)\s*[:=\-]?\s*(\d{1,2})$|^בחוזה\s+(?:של|עם)\s+(.+?)\s+(?:סוכמו|יש|נקבעו)\s+(\d{1,2})\s+סבבים$")
+rule("projects", r"^(?:פרויקטים|פרוייקטים|הפרויקטים|הפרויקטים שלי|רשימת (?:ה)?פרויקטים|projects)$")
+rule("autocad", r"^(?:רשימה ל|רשימת |רשימה ל-)?(?:אוטוקאד|אוטו קאד|autocad|קאד)(?:\s+(?:של\s+|ל|ב|לפרויקט\s+|בפרויקט\s+)?(.*))?$|^מה (?:לתקן|לשנות|לעדכן) ב(?:אוטוקאד|תוכניות)(?:\s+(?:של\s+|ב|בפרויקט\s+)(.+))?$")
+rule("changes", r"^(?:שינויים|בקשות שינוי|שינויים בתכנון|שינויים פתוחים)(?:\s+(?:של\s+|ב|בפרויקט\s+|לפרויקט\s+)?(.*))?$")
+rule("decisions", r"^(?:החלטות|בחירות|החלטות ובחירות)(?:\s+(?:של\s+|ב|בפרויקט\s+)?(.*))?$|^מה (?:הוחלט|החלטנו|בחרנו|סוכם|סיכמנו)\s+(?:על|לגבי|ל|ב)\s*(.+)$")
+rule("project_card", r"^(?:פרויקט|פרוייקט|תיק פרויקט|תיק|כרטיס פרויקט)\s+(.+)$|^מה (?:נשאר|עוד נשאר|פתוח)\s+(?:לי\s+)?(?:לסגור\s+)?(?:ב|ל)(?:" + PRJ + r"\s+)?(.+)$|^מה (?:המצב|הסטטוס)\s+(?:ב|של|עם)\s*(?:" + PRJ + r"\s+)?(.+)$")
 
 # --- permissions ---------------------------------------------------------------------
 rule("perm_read_send", r"^(?:אפשר|תן|הפעל)\s+(?:גם\s+)?(?:שליחה|לשלוח)\s+(?:ל|אל|בקבוצה|בצ'?אט)\s*-?\s*(.+)$")
@@ -211,6 +221,16 @@ def parse(text: str, agent_prefix: str = "") -> Intent:
             args["days"] = 0 if v in ("הכל", "הכול", "all") else int(v)
         elif name == "ai_consent":
             args["on"] = groups[0] in ("הפעל", "אשר", "אפשר")
+        elif name in ("project_new", "project_card", "autocad", "changes"):
+            args["arg"] = _strip_punct(next((g for g in groups if g), "") or "")
+        elif name == "project_link":
+            args["arg"], args["arg2"] = groups[0].strip(), _strip_punct(groups[1])
+        elif name == "project_rounds":
+            args["arg"] = _strip_punct(groups[0] or groups[2] or "")
+            args["n"] = int(groups[1] or groups[3])
+        elif name == "decisions":
+            args["arg"] = _strip_punct(groups[0] or "")
+            args["q"] = _strip_punct(groups[1] or "")
         elif name == "snd_connect":
             args["email"] = (groups[0] or "").strip().lower() if groups else ""
         elif name in ("perm_read_send", "perm_read", "perm_hide", "perm_never"):
