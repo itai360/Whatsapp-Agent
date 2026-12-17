@@ -103,7 +103,7 @@ def test_06_blocked_task_flags_project_risk(make_svc):
     assert "סיכון לעיכוב" in risk["text"] and "וילה הרצליה" in risk["text"] and "תלויות בה: 1" in risk["text"]
     h.svc.tick()
     assert len(_notes(h, "project_risk")) == 1  # once
-    assert "בסיכון לעיכוב: *1*" in h.say("דשבורד")
+    assert "פרויקט אחד בסיכון לעיכוב" in h.say("דשבורד")
 
 
 def test_13_price_from_an_old_quote(make_svc):

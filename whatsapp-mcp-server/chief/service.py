@@ -172,7 +172,7 @@ class AgentService(Core):
             if t and t.is_open:
                 self.tasks.update(t.id, actor="system", snoozed_until=None)
                 items = _notification_items(t)
-                text += "\n" + "\n".join(f"{i}. {it.label}" for i, it in enumerate(items, 1))
+                text += "\n\nמה לעשות? השיבי מספר:\n" + "\n".join(f"{i}. {it.label}" for i, it in enumerate(items, 1))
                 with self._lock:
                     st = self.conv.load()
                     st.set_focus("task", t.id, t.title[:40], t.chat_jid)
@@ -196,7 +196,7 @@ class AgentService(Core):
             t = self.tasks.get(n["task_id"])
             if t:
                 items = _notification_items(t)
-                text += "\n" + "\n".join(f"{i}. {it.label}" for i, it in enumerate(items, 1))
+                text += "\n\nמה לעשות? השיבי מספר:\n" + "\n".join(f"{i}. {it.label}" for i, it in enumerate(items, 1))
                 with self._lock:
                     st = self.conv.load()
                     st.set_focus("task", t.id, t.title[:40], t.chat_jid)
@@ -378,15 +378,15 @@ class AgentService(Core):
 
 def _notification_items(t) -> list[MenuItem]:
     items = [MenuItem("✅ טופל", "task_done", {"task_id": t.id}, ver=t.updated_at),
-             MenuItem("⏰ תזכיר מחר", "task_remind", {"task_id": t.id, "when": "מחר ב-9"}),
-             MenuItem("⏰ בעוד שעה", "task_remind", {"task_id": t.id, "when": "בעוד שעה"})]
+             MenuItem("⏰ תזכירי לי מחר", "task_remind", {"task_id": t.id, "when": "מחר ב-9"}),
+             MenuItem("⏰ תזכירי בעוד שעה", "task_remind", {"task_id": t.id, "when": "בעוד שעה"})]
     if t.chat_jid and t.kind == "client_wait":
-        items += [MenuItem("📝 הכן תזכורת לשליחה", "task_followup", {"task_id": t.id}),
-                  MenuItem("💬 הצג שיחה", "show_chat", {"chat_jid": t.chat_jid})]
+        items += [MenuItem("📝 הכיני תזכורת לשליחה", "task_followup", {"task_id": t.id}),
+                  MenuItem("💬 הציגי את השיחה", "show_chat", {"chat_jid": t.chat_jid})]
     elif t.chat_jid:
-        items += [MenuItem("✍️ נסח תשובה", "task_draft", {"task_id": t.id}),
-                  MenuItem("💬 הצג שיחה", "show_chat", {"chat_jid": t.chat_jid})]
-    items.append(MenuItem("🔕 אל תזכיר שוב", "task_dismiss", {"task_id": t.id}))
+        items += [MenuItem("✍️ נסחי תשובה", "task_draft", {"task_id": t.id}),
+                  MenuItem("💬 הציגי את השיחה", "show_chat", {"chat_jid": t.chat_jid})]
+    items.append(MenuItem("🔕 אל תזכירי שוב", "task_dismiss", {"task_id": t.id}))
     return items
 
 

@@ -185,7 +185,7 @@ def change_detail(svc: AgentService, cid: int) -> tuple[str, list[MenuItem]]:
              ("❓ דורש בירור", "change_set", {"status": "needs_clarification"}),
              ("✍️ נסחי שאלת הבהרה", "change_ask", {}),
              ("❌ לא רלוונטי", "change_set", {"status": "rejected"}),
-             ("💬 הצג שיחה", "show_chat", {"chat_jid": c["chat_jid"]})]
+             ("💬 הציגי את השיחה", "show_chat", {"chat_jid": c["chat_jid"]})]
     items = [MenuItem(label, action, {"change_id": cid, **args}) for label, action, args in acts]
     lines.append("")
     _numbered(lines, items)

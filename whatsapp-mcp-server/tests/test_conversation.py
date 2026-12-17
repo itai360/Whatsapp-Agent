@@ -9,7 +9,9 @@ from chief.synthetic import NOA
 
 def test_dashboard_has_real_counts_and_12_items(h):
     out = h.say("דשבורד")
-    assert "מחכים לך: *3*" in out and "פרויקטים פעילים" in out and "שינויים פתוחים בתוכניות" in out
+    assert "3 אנשים מחכים לך" in out
+    # her wording ("🔴 3 דברים שדורשים טיפול דחוף"); a counter with nothing in it is left out
+    assert "דברים שדורשים טיפול דחוף" in out and "פרויקטים פעילים" not in out and ": *0*" not in out
     for i in range(1, 13):
         assert f"\n{i}. " in out
     assert "מרכז השליטה" in h.say("מה המצב?")

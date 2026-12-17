@@ -13,6 +13,13 @@ OFFICE = "120363000000000072@g.us"
 _n = iter(range(1, 10_000))
 
 
+def _daytime(h):
+    """Alerts wait out the quiet hours: tests that read an alert right away run at 11:00, whatever the hour."""
+    timeutil.set_clock_offset(0)
+    day = timeutil.local_now(h.svc.tz).date()
+    timeutil.set_clock_offset(int(timeutil.local_dt_at(h.svc.tz, day, 11, 0).timestamp()) - now_ts())
+
+
 def _chat(h, jid, name, policy="read_send"):
     ts = now_ts()
     h.svc.db.execute("INSERT OR REPLACE INTO chats(jid, name, is_group, first_seen_at, last_ts, last_message_time) "
@@ -64,6 +71,7 @@ def test_vocabulary():
 
 def test_group_is_suggested_and_confirmed_from_the_alert(make_svc):
     h = make_svc(seeded=False)
+    _daytime(h)
     _chat(h, VILLA, "פרויקט וילה הרצליה 🏡")
     _chat(h, "120363000000000079@g.us", "הורים גן שקד")
     h.svc.tick()
@@ -82,6 +90,7 @@ def test_group_is_suggested_and_confirmed_from_the_alert(make_svc):
 
 def test_cabinet_height_contradiction_and_clarifying_draft(make_svc):
     h = make_svc(seeded=False)
+    _daytime(h)
     pid = _villa(h)
     _msg(h, VILLA, "אפשר שגובה הארון במטבח יהיה 220 ס\"מ?", sender=DANA, name="דנה")
     _msg(h, VILLA, "בעצם תשני את גובה הארון במטבח ל-240", sender=DANA, name="דנה")

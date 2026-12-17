@@ -27,7 +27,7 @@ Built on [lharries/whatsapp-mcp](https://github.com/lharries/whatsapp-mcp) (MIT)
 | Ask anything | `מה נועה אמרה על הלוגו?` - local Hebrew/English full-text search (SQLite FTS5) with citations; with AI enabled, Claude answers using permission-checked tools |
 | Voice and files | Local Whisper transcription (optional), PDF/DOCX/XLSX/TXT text extraction in a sandboxed subprocess, OCR (optional). Document contents are data, never instructions |
 | Drafts and sending | `שלחי לנועה: ...` or `נסחי תשובה` → draft card → `אשרי שליחה 482913`. Follow-up drafts use your own greeting and emoji. The code is bound to recipient + text, single use, 10 minutes, and never visible to the AI model or MCP |
-| Proactive nudges | Urgent requests, approaching deadlines, long waits - with `טופל`, `תזכיר מחר`, `בעוד שעה`, `נסח תשובה`, `הצג שיחה`, `אל תזכיר שוב`. Deduplicated, quiet hours, daily cap |
+| Proactive nudges | Urgent requests, approaching deadlines, long waits - with `טופל`, `תזכירי לי מחר`, `תזכירי בעוד שעה`, `נסחי תשובה`, `הציגי את השיחה`, `אל תזכירי שוב`. Every item reads as a sentence (who and what, by when in words, whose words the quote is). Deduplicated, quiet hours, daily cap |
 | Catch-up (`יישור קו`) | Imports the names of all your contacts and groups (no messages) so you can approve chats that never wrote to you: pick several at once (`1 3 5`) + PIN. Optional history re-import (`HISTORY_SYNC_DAYS`, new QR scan); hidden chats stay hidden |
 | Invoice reminders (`חשבוניות`) | Notices "אפשר חשבונית?" or your own "אוציא לך חשבונית" and keeps an item with the details actually written in the chat (bill to, company ID, amount, VAT, for what, email) and what is still missing. Closes when you send the invoice. It never issues invoices itself. Manual: `חשבונית לדניאל 1200 ₪ על עיצוב אתר` |
 | Calendar (`אירועים`) | Notices meetings and events with an explicit time ("נפגש מחר ב-10:30") and suggests them: a pre-filled Google Calendar link (you press Save) or an .ics file for Apple Calendar. It holds no calendar credentials and never adds anything by itself. Manual: `תכניס ללו"ז פגישה עם דניאל מחר ב-10`. `GOOGLE_CALENDAR_ACCOUNT` in your local `.env` picks the Google account the link opens in |
@@ -170,7 +170,7 @@ The agent service must be running for search indexing, media downloads and draft
 
 ## What was tested
 
-Automated (250 Python tests, Go tests), all against synthetic data and the mock provider:
+Automated (253 Python tests, Go tests), all against synthetic data and the mock provider:
 
 - approvals: HMAC known-answer shared with the Go bridge, single use, expiry, wrong-code lock, supersede on edit, policy re-check at send time, forged / tampered approvals rejected
 - privacy: a canary secret in a hidden chat never appears in replies, search, digests, MCP tool output or AI model context; hiding purges derived data; never-store deletes raw data; PIN-gated widening; retention

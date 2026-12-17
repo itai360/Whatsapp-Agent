@@ -154,7 +154,7 @@ def test_strict_separation_from_business(make_svc):
         assert "בגדים להחלפה" not in h.say(cmd)
     text, _ = digest.daily(h.svc)
     assert "🏠 אישי" in text and "בגדים להחלפה" in text
-    assert text.index("🏠 אישי") > text.index("משימות פתוחות")
+    assert text.index("🏠 אישי") > text.index("סיכום יומי")
 
 
 def test_hidden_chat_canary_and_purge(make_svc):

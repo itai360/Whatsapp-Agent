@@ -5,7 +5,7 @@ answer), and nothing from a hidden chat. Synthetic chats only (fictional 9725000
 
 from datetime import timedelta
 
-from test_projects import VILLA, _chat, _msg, _notes, _pick, _villa
+from test_projects import VILLA, _chat, _daytime, _msg, _notes, _pick, _villa
 
 from chief import timeutil
 from chief.finance import amounts, exclusions, gross, money_vat, vat_of
@@ -64,6 +64,7 @@ def test_quotes_versions_deviation_and_comparison(make_svc):
 
 def test_payment_reported_asks_and_own_payment_closes(make_svc):
     h = make_svc(seeded=False)
+    _daytime(h)
     pid = _villa(h)
     _supplier(h, KITCHEN_A, "מטבחי אלון", pid)
     _msg(h, KITCHEN_A, "", me=1)
@@ -115,6 +116,7 @@ def test_delivery_reminder_only_from_an_explicit_date_and_missing_quotes(make_sv
 
 def test_lead_gets_an_alert_and_a_draft_never_an_answer(make_svc):
     h = make_svc(seeded=False)
+    _daytime(h)
     _villa(h)
     _chat(h, LEAD, "מיכל כהן")
     _msg(h, LEAD, "היי, ראיתי את העבודות שלך באינסטגרם ואשמח לשמוע פרטים על עיצוב לדירה בתל אביב", name="מיכל")

@@ -11,7 +11,8 @@ import json
 
 from .db import Database
 from .extraction import short
-from .hebrew import frm, to
+from .hebrew import frm
+from .readable import clean, describe, fmt_due, quote_line
 from .settings import Settings
 from .tasks import Tasks
 from .timeutil import (
@@ -103,13 +104,16 @@ class Notifier:
         for tid in new_urgent:
             t = self.tasks.get(tid)
             if t and t.is_open and t.waiting_since >= armed - ARM_GRACE:
-                self.add("urgent", f"🔔 *דחוף {frm(t.person_name or t.chat_name)}*\n\"{short(t.quote, 160)}\"",
+                who = t.person_name or t.chat_name
+                where = f" (בקבוצה {t.chat_name})" if t.chat_jid.endswith("@g.us") and t.chat_name != who else ""
+                due = f"\n⏰ צריך עד {fmt_due(t.due_at, self.tz)}" if t.due_at else ""
+                self.add("urgent", f"🔥 *הודעה דחופה {frm(who)}*{where}\n\"{clean(t.quote, 200)}\"{due}",
                          f"urgent:{t.id}", task_id=t.id, chat_jid=t.chat_jid, urgent=True)
         for t in self.tasks.list(kinds=("invoice",), limit=20):
             if t.waiting_since >= armed - ARM_GRACE and now_ts() - t.waiting_since <= WAITING_NUDGE_MAX_AGE:
                 amount = (t.details or {}).get("amount")
-                self.add("invoice", f"🧾 *{t.person_name or t.chat_name}* צריך/ה חשבונית" + (f" ({amount})" if amount else "") +
-                         f"\n\"{short(t.quote, 140)}\"\nכתבי *חשבוניות* לפרטים.",
+                self.add("invoice", f"🧾 *בקשה לחשבונית {frm(t.person_name or t.chat_name)}*" + (f" ({amount})" if amount else "") +
+                         f"\nההודעה: \"{clean(t.quote, 140)}\"\nכתבי *חשבוניות* לפרטים.",
                          f"invoice:{t.id}", task_id=t.id, chat_jid=t.chat_jid)
         cal = getattr(self, "calendar", None)  # set by the agent service
         if cal is not None:
@@ -124,13 +128,16 @@ class Notifier:
                 if t.waiting_since < armed - ARM_GRACE or now_ts() - t.waiting_since > WAITING_NUDGE_MAX_AGE:
                     continue  # old items belong in the digest, not in a push
                 if t.priority in ("urgent", "high", "normal"):
-                    self.add("waiting", f"⏳ *{t.person_name or t.chat_name}* מחכה לתשובה כבר {fmt_age(now_ts() - t.waiting_since)}\n"
-                                        f"\"{short(t.quote, 140)}\"",
+                    self.add("waiting", f"⏳ *{t.person_name or t.chat_name} מחכה לתשובה ממך כבר {fmt_age(now_ts() - t.waiting_since)}*\n"
+                                        f"ההודעה: \"{clean(t.quote, 140)}\"",
                              f"waiting:{t.id}", task_id=t.id, chat_jid=t.chat_jid)
         soon = now_ts() + 2 * 3600
         for t in self.tasks.list(due_before=soon, limit=20):
             if t.due_at and t.due_at >= now_ts() - 3600:
-                self.add("deadline", f"📅 *יעד מתקרב* ({fmt_when(t.due_at, self.tz)}): {t.title}", f"deadline:{t.id}:{t.due_at}",
+                headline, label, quote = describe(t)
+                q = quote_line(label, quote, 140, indent="")
+                self.add("deadline", f"⏰ *המועד מתקרב - {fmt_due(t.due_at, self.tz)}*\n{headline}" + (f"\n{q}" if q else ""),
+                         f"deadline:{t.id}:{t.due_at}",
                          task_id=t.id, chat_jid=t.chat_jid, urgent=True)
 
     def proactive(self) -> None:
@@ -147,19 +154,23 @@ class Notifier:
             who = t.person_name or t.chat_name
             if t.due_at and ts - OVERDUE_WINDOW <= t.due_at < ts:
                 promised = (t.details or {}).get("type") == "promise" or (t.details or {}).get("promised")
-                head = (f"⏰ *{who}* {'אמר/ה' if promised else 'התבקש/ה'} \"{t.due_text or fmt_when(t.due_at, self.tz)}\""
-                        " - ועוד לא הגיע")
-                self.add("overdue_promise", f"{head}\n\"{short(t.quote, 140)}\"", f"overdue:{t.id}:{t.due_at}",
+                head = (f"⏰ *עוד לא הגיע מה שהובטח לך {frm(who)}*\nהמועד היה {fmt_due(t.due_at, self.tz)}"
+                        f"\nההודעה: \"{clean(t.quote, 140)}\"" if promised else
+                        f"⏰ *עוד לא הגיע מה שביקשת {frm(who)}*\nביקשת עד {fmt_due(t.due_at, self.tz)}"
+                        f"\nכתבת: \"{clean(t.quote, 140)}\"")
+                self.add("overdue_promise", head, f"overdue:{t.id}:{t.due_at}",
                          task_id=t.id, chat_jid=t.chat_jid, level="high")
             elif not t.due_at and days * 86400 <= ts - t.waiting_since <= WAITING_OTHERS_MAX and t.priority != "low":
-                self.add("waiting_others", f"⏳ *עדיין מחכה {to(who)}* כבר {fmt_age(ts - t.waiting_since)}\n"
-                                           f"\"{short(t.quote, 140)}\"",
+                self.add("waiting_others", f"⏳ *את מחכה לתשובה {frm(who)} כבר {fmt_age(ts - t.waiting_since)}*\n"
+                                           f"כתבת: \"{clean(t.quote, 140)}\"",
                          f"waiting_others:{t.id}", task_id=t.id, chat_jid=t.chat_jid, level="normal")
         for t in self.tasks.list(kinds=("commitment", "task"), due_before=ts, limit=50):
             if t.waiting_since < armed or not t.due_at or t.due_at < ts - OVERDUE_WINDOW:
                 continue
-            self.add("overdue_commitment", f"⚠️ *עבר המועד* ({fmt_when(t.due_at, self.tz)}): {t.title}"
-                     + (f"\n\"{short(t.quote, 120)}\"" if t.quote else ""),
+            headline, label, quote = describe(t)
+            q = quote_line(label, quote, 140, indent="")
+            self.add("overdue_commitment", f"⚠️ *עבר המועד - {headline}*\nהמועד היה {fmt_due(t.due_at, self.tz)}"
+                     + (f"\n{q}" if q else ""),
                      f"overdue_c:{t.id}:{t.due_at}", task_id=t.id, chat_jid=t.chat_jid, level="high")
 
         self._project_risks(armed)

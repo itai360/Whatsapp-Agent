@@ -14,7 +14,8 @@ from . import invoices as inv
 from .conversation import MenuItem
 from .extraction import short
 from .hebrew import to
-from .tasks import KIND_HE, PRIORITY_HE, STATUS_HE, Task
+from .readable import describe, fmt_due, quote_line, when_bits
+from .tasks import PRIORITY_HE, STATUS_HE, Task
 from .timeutil import (
     HEB_WEEKDAYS,
     fmt_age,
@@ -103,25 +104,33 @@ def dashboard(svc: "AgentService") -> tuple[str, list[MenuItem]]:
         f"🤖 *מרכז השליטה שלך* · יום {HEB_WEEKDAYS[heb_weekday_index(now)]} {now:%d/%m %H:%M}",
         connection_line(svc),
         "",
-        f"🔴 דורש טיפול דחוף: *{n['urgent']}*" + (f" (באיחור: {n['overdue']})" if n["overdue"] else ""),
-        f"🏠 פרויקטים פעילים: *{n['projects']}*" + (f" · ⚠️ בסיכון לעיכוב: *{n['at_risk']}*" if n["at_risk"] else ""),
-        f"📋 משימות פתוחות: *{n['open']}*",
-        f"💬 מחכים לך: *{n['waiting_on_me']}* · ⏳ את מחכה ל: *{n['waiting_others']}*",
-        f"📐 שינויים פתוחים בתוכניות: *{n['changes']}*",
-        f"📅 פגישות השבוע: *{n['meetings']}* · 💰 תשלומים ואספקות למעקב: *{n['payments']}*",
-        f"🌿 אישי: *{n['personal']}*",
     ]
     ev = svc.calendar.count_suggested() if getattr(svc, "calendar", None) else 0
-    if n["invoices"] or ev:
-        lines.append(f"🧾 חשבוניות להוצאה: *{n['invoices']}* · 📆 אירועים להכנסה ללו\"ז: *{ev}*")
+    # her own wording from the brief ("🔴 3 דברים שדורשים טיפול דחוף"); a line with nothing in it is left out
+    rows = [
+        ("🔴", n["urgent"], "דבר אחד שדורש טיפול דחוף", "דברים שדורשים טיפול דחוף",
+         f" ({n['overdue']} באיחור)" if n["overdue"] else ""),
+        ("🏠", n["projects"], "פרויקט פעיל אחד", "פרויקטים פעילים", ""),
+        ("⚠️", n["at_risk"], "פרויקט אחד בסיכון לעיכוב", "פרויקטים בסיכון לעיכוב", ""),
+        ("📋", n["open"], "משימה פתוחה אחת", "משימות פתוחות", ""),
+        ("💬", n["waiting_on_me"], "אדם אחד מחכה לך", "אנשים מחכים לך", ""),
+        ("⏳", n["waiting_others"], "את מחכה לאדם אחד", "אנשים שאת מחכה להם", ""),
+        ("📐", n["changes"], "שינוי פתוח אחד בתוכניות", "שינויים פתוחים בתוכניות", ""),
+        ("📅", n["meetings"], "פגישה אחת השבוע", "פגישות השבוע", ""),
+        ("💰", n["payments"], "תשלום או אספקה אחת למעקב", "תשלומים ואספקות למעקב", ""),
+        ("🌿", n["personal"], "דבר אישי אחד", "דברים אישיים", ""),
+        ("🧾", n["invoices"], "חשבונית אחת להוציא", "חשבוניות להוציא", ""),
+        ("📆", ev, "אירוע אחד להכניס ליומן", "אירועים להכניס ליומן", ""),
+    ]
+    shown = [f"{icon} {one if k == 1 else f'{k} {many}'}{tail}" for icon, k, one, many, tail in rows if k]
+    lines += shown or ["✨ אין שום דבר פתוח כרגע"]
     pending = svc.approvals.pending()
     if pending:
         lines.append(f"✍️ טיוטה ממתינה לאישור {to(pending.recipient_name or pending.recipient_jid)} · *טיוטות*")
     new_chats = svc.perms.count_new_chats()
     if new_chats:
-        lines.append(f"🆕 צ'אטים ממתינים להרשאה: *{new_chats}*")
-    if not svc.llm.status()[0]:
-        lines.append("🧠 מצב AI: כבוי (עובד מקומית)")
+        lines.append("🆕 צ'אט חדש מחכה שתחליטי אם לקרוא אותו" if new_chats == 1
+                     else f"🆕 {new_chats} צ'אטים חדשים מחכים שתחליטי אם לקרוא אותם")
     extra = ([("🧾 חשבוניות להוצאה", {"view": "invoices"})] if n["invoices"] else []) + \
             ([("📆 אירועים ללו\"ז", {"view": "events"})] if ev else []) + \
             ([("✍️ טיוטות ושליחה", {"view": "drafts"})] if pending else [])
@@ -191,30 +200,20 @@ def help_text() -> str:
 
 
 def task_line(t: Task, svc: "AgentService", n: int | None = None) -> str:
+    """One item in plain words: who and what (bold), how long / by when, then whose words the quote is."""
     head = f"{n}. " if n is not None else ""
-    who = t.person_name or t.chat_name or ""
-    age = fmt_age(now_ts() - t.waiting_since)
-    bits = []
-    if t.kind in ("followup", "quote", "client_wait"):
-        bits.append(age)
-    if t.due_at:
-        bits.append(("⚠️ באיחור " if t.due_at < now_ts() else "יעד ") + fmt_when(t.due_at, svc.tz))
-    if t.status == "in_progress":
-        bits.append("בטיפול")
-    meta = " · ".join(bits)
-    title = t.title
+    headline, label, quote = describe(t)
+    bits = when_bits(t, svc.tz)
     if t.kind == "invoice":
         d = t.details or {}
         bits = [x for x in (d.get("amount"), d.get("for_what")) if x] + bits
         if inv.missing(d):
             bits.append("❓ חסרים פרטים")
-        meta = " · ".join(bits)
-    if t.kind in ("followup", "quote") and who:
-        title = who + (f" ({t.chat_name})" if t.chat_name and t.chat_name != who else "")
-    line = f"{head}*{title}*" + (f" · {meta}" if meta else "") + PRIO_ICON.get(t.priority, "")
-    if t.quote and t.kind in ("followup", "quote", "commitment", "client_wait", "invoice"):
-        line += f"\n   \"{short(t.quote, 70)}\""
-    return line
+    if t.status == "in_progress":
+        bits.append("בטיפול")
+    line = f"{head}*{headline}*" + PRIO_ICON.get(t.priority, "") + (f" · {' · '.join(bits)}" if bits else "")
+    q = quote_line(label, quote) if t.kind in ("followup", "quote", "commitment", "client_wait", "invoice") else ""
+    return line + (f"\n{q}" if q else "")
 
 
 def task_list(svc: "AgentService", title: str, tasks: list[Task], total: int | None = None, offset: int = 0,
@@ -252,16 +251,19 @@ def followup_text(t: Task, style: dict | None = None) -> str:
 
 
 def task_detail(svc: "AgentService", t: Task) -> tuple[str, list[MenuItem]]:
-    lines = [f"📌 *{t.title}*"]
+    headline, label, quote = describe(t)
+    lines = [f"📌 *{headline}*"]
     who = t.person_name or ""
     where = t.chat_name if t.chat_name and t.chat_name != who else ""
     if who or where:
         lines.append("👤 " + " · 💬 ".join(x for x in (who, where) if x))
-    lines.append(f"🏷️ {KIND_HE.get(t.kind, t.kind)} · סטטוס: *{STATUS_HE.get(t.status, t.status)}* · עדיפות: {PRIORITY_HE[t.priority]}")
+    lines.append(f"🏷️ מצב: *{STATUS_HE.get(t.status, t.status)}*"
+                 + (f" · {PRIORITY_HE[t.priority]}" if t.priority in ("urgent", "high") else ""))
     if t.kind in ("followup", "quote", "client_wait"):
         lines.append(f"🕒 מחכה {fmt_age(now_ts() - t.waiting_since)} (מאז {fmt_when(t.waiting_since, svc.tz)})")
     if t.due_at:
-        lines.append(f"📅 יעד: {fmt_when(t.due_at, svc.tz)}" + (f" (\"{t.due_text}\")" if t.due_text else ""))
+        lines.append((f"⚠️ המועד עבר: {fmt_due(t.due_at, svc.tz)}" if t.due_at < now_ts() else f"⏰ עד {fmt_due(t.due_at, svc.tz)}")
+                     + (f" (נכתב: \"{t.due_text}\")" if t.due_text else ""))
     if t.client or t.project:
         lines.append("📁 " + " / ".join(x for x in (t.client, t.project) if x))
     if t.domain == "personal":
@@ -273,29 +275,31 @@ def task_detail(svc: "AgentService", t: Task) -> tuple[str, list[MenuItem]]:
     if t.kind == "invoice":
         lines.append("🧾 *פרטים לחשבונית (רק מה שנכתב בצ'אט):*")
         lines += inv.details_lines(t.details or {})
-    if t.quote:
-        lines.append(f"> {short(t.quote, 300)}")
+    if quote:
+        lines.append(quote_line(label, quote, 300, indent=""))
+    if t.quote and quote != t.quote:  # a promise: her words above, what she was asked for here
+        lines.append(quote_line("הבקשה", t.quote, 300, indent=""))
     if t.description and t.description != t.quote:
         lines.append(short(t.description, 400))
     if t.resolution_hint:
         lines.append(f"💡 {t.resolution_hint}")
     if t.origin != "manual":
-        lines.append(f"_זוהה אוטומטית (ביטחון {int(t.confidence * 100)}%)_")
+        lines.append("_זיהיתי את זה לבד מההודעה. לא נכון? בחרי 🔕_")
     acts: list[tuple[str, str, dict]] = [("✅ הוצאתי את החשבונית" if t.kind == "invoice" else "✅ טופל", "task_done", {})]
     if t.chat_jid and t.kind == "client_wait":
-        acts.append((f"📝 הכן תזכורת {to(short(who or t.chat_name, 20))}", "task_followup", {}))
+        acts.append((f"📝 הכיני תזכורת {to(short(who or t.chat_name, 20))}", "task_followup", {}))
     elif t.chat_jid:
-        acts.append(("✍️ נסח תשובה", "task_draft", {}))
-    acts += [("⏰ תזכיר מחר", "task_remind", {"when": "מחר ב-9"}), ("⏰ תזכיר בעוד שעה", "task_remind", {"when": "בעוד שעה"})]
+        acts.append(("✍️ נסחי תשובה", "task_draft", {}))
+    acts += [("⏰ תזכירי לי מחר", "task_remind", {"when": "מחר ב-9"}), ("⏰ תזכירי בעוד שעה", "task_remind", {"when": "בעוד שעה"})]
     if t.chat_jid:
-        acts.append(("💬 הצג שיחה", "show_chat", {"chat_jid": t.chat_jid}))
+        acts.append(("💬 הציגי את השיחה", "show_chat", {"chat_jid": t.chat_jid}))
     if t.status != "in_progress":
-        acts.append(("🔧 סמן בטיפול", "task_status", {"status": "in_progress"}))
-    acts.append(("💼 העבר לעסקי" if t.domain == "personal" else "🏠 העבר לאישי", "task_domain",
+        acts.append(("🔧 סמני בטיפול", "task_status", {"status": "in_progress"}))
+    acts.append(("💼 העבירי לעסקי" if t.domain == "personal" else "🏠 העבירי לאישי", "task_domain",
                  {"domain": "business" if t.domain == "personal" else "personal"}))
     if snd and snd.enabled and not in_snd and t.is_open:
         acts.append(("📤 העבירי ל-SND", "task_snd", {}))
-    acts.append(("🔕 אל תזכיר שוב", "task_dismiss", {}))
+    acts.append(("🔕 אל תזכירי שוב", "task_dismiss", {}))
     lines.append("")
     items = []
     for i, (label, action, args) in enumerate(acts, 1):
@@ -316,9 +320,9 @@ def chat_view(svc: "AgentService", chat_jid: str, limit: int = 12) -> tuple[str,
         if m.media_type:
             body = f"[{_media_he(m.media_type)}{': ' + m.filename if m.filename else ''}] " + body
         lines.append(f"[{fmt_when(m.ts, svc.tz)}] *{m.who}*: {short(body, 160)}")
-    items = [MenuItem("✍️ נסח תשובה", "draft_chat", {"chat_jid": chat_jid}),
-             MenuItem("🧾 סכם שיחה", "summarize", {"chat_jid": chat_jid})]
-    lines += ["", "1. ✍️ נסח תשובה", "2. 🧾 סכם שיחה", "0. חזור"]
+    items = [MenuItem("✍️ נסחי תשובה", "draft_chat", {"chat_jid": chat_jid}),
+             MenuItem("🧾 סכמי את השיחה", "summarize", {"chat_jid": chat_jid})]
+    lines += ["", "1. ✍️ נסחי תשובה", "2. 🧾 סכמי את השיחה", "0. חזרה"]
     return "\n".join(lines), items
 
 

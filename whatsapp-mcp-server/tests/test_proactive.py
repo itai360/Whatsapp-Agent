@@ -79,7 +79,7 @@ def test_overdue_promise_alerts_once_without_new_messages(h):
     h.svc.tick()
     notes = _notes(h, "overdue_promise")
     assert len(notes) == 1 and notes[0]["level"] == "high" and "משה" in notes[0]["text"]
-    assert "ועוד לא הגיע" in notes[0]["text"]
+    assert "עוד לא הגיע" in notes[0]["text"]
 
 
 def test_long_wait_without_date_nudges_once_and_offers_followup_draft(h):
@@ -96,7 +96,7 @@ def test_long_wait_without_date_nudges_once_and_offers_followup_draft(h):
     menu = h.svc.conv.latest_menu()
     n = next(i + 1 for i, it in enumerate(menu.items) if it.args.get("task_id") == t.id)
     out = h.say(str(n))
-    assert "הכן תזכורת" in out
+    assert "הכיני תזכורת" in out
     menu = h.svc.conv.latest_menu()
     n = next(i + 1 for i, it in enumerate(menu.items) if it.action == "task_followup")
     out = h.say(str(n))

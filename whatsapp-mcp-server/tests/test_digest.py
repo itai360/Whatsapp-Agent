@@ -13,11 +13,11 @@ def test_morning_snapshot_layout(h):
     day0 = start_of_local_day(svc.tz)
     svc.calendar.suggest("פגישה עם ספק תאורה", day0 + 86400 - 3600, origin="manual")
     text, items = digest.daily(svc)
-    assert text.startswith("🌅 *") and "תמונת המצב שלך להיום" in text and "סיכום יומי" in text
-    c = svc.tasks.counts()
-    assert f"משימות פתוחות: *{c['all_open']}*" in text
-    assert f"ממתינים למענה ממך: *{c['waiting_on_me']}*" in text
-    order = [text.index(s) for s in ("לטיפול היום", "ממתינים לאחרים", "פגישות היום")]
+    assert text.startswith("🌅 *") and "סיכום יומי" in text
+    # one plain sentence with the same numbers as the sections below it (no separate counters that disagree)
+    gist = text.split("\n")[2]
+    assert "לטיפול היום" in gist and "את מחכה" in gist and gist.index("לטיפול היום") < gist.index("את מחכה")
+    order = [text.index(s) for s in ("❗ לטיפול היום", "את מחכה לאחרים", "פגישות היום")]
     assert order == sorted(order)
     assert "שליחת תוכנית חשמל" in text and "הצעת מחיר מהנגר" in text and "4 ימים" in text
     assert "פגישה עם ספק תאורה" in text

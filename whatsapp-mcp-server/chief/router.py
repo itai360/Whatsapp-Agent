@@ -1546,7 +1546,7 @@ class Router:
         if docs:
             lines.append(f"📎 {len(docs)} קבצים: " + ", ".join(m.filename or m.media_type for m in docs[:4]))
         lines.append("_לסיכום חכם הפעילי AI: *הפעילי AI*_")
-        res.replies.append(Reply("\n".join(lines), [MenuItem("הצג שיחה", "show_chat", {"chat_jid": chat_jid})]))
+        res.replies.append(Reply("\n".join(lines), [MenuItem("💬 הציגי את השיחה", "show_chat", {"chat_jid": chat_jid})]))
 
     def _groups(self, spec: dict) -> Reply:
         svc = self.svc

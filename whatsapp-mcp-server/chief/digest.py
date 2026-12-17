@@ -13,6 +13,8 @@ from typing import TYPE_CHECKING
 
 from .conversation import MenuItem
 from .extraction import short
+from .hebrew import frm
+from .readable import clean
 from .tasks import Task
 from .timeutil import (
     HEB_WEEKDAYS,
@@ -44,6 +46,14 @@ def _section(svc, title: str, tasks: list[Task], items: list[MenuItem], lines: l
         lines.append(f"   ➕ עוד {len(tasks) - limit}")
 
 
+def _count(n: int, one: str, many: str) -> str:
+    if not n:
+        return ""
+    if n == 1:
+        return one
+    return many.format(n=n) if "{n}" in many else f"{n} {many}"
+
+
 def daily(svc: AgentService, short_mode: bool | None = None) -> tuple[str, list[MenuItem]]:
     """Morning snapshot: three counts, then "to handle today", "waiting for
     you", "waiting for others" and today's meetings, then the rest."""
@@ -55,8 +65,7 @@ def daily(svc: AgentService, short_mode: bool | None = None) -> tuple[str, list[
     limit = 3 if short_mode else PER_SECTION
     hour = now.hour
     greet = "בוקר טוב" if 4 <= hour < 12 else ("צהריים טובים" if hour < 17 else "ערב טוב")
-    lines = [f"🌅 *{greet}, הנה תמונת המצב שלך להיום*",
-             f"_סיכום יומי · יום {HEB_WEEKDAYS[heb_weekday_index(now)]} {now:%d/%m}_"]
+    lines = [f"🌅 *{greet}* · סיכום יומי ליום {HEB_WEEKDAYS[heb_weekday_index(now)]} {now:%d/%m}"]
     conn = connection_line(svc)
     if not conn.startswith("🟢 מחובר") or "⚠️" in conn:
         lines.append(conn)
@@ -72,11 +81,7 @@ def daily(svc: AgentService, short_mode: bool | None = None) -> tuple[str, list[
     urgent_all = (svc.tasks.list(min_priority="high", domain=B, limit=50)
                   + svc.tasks.list(due_before=day_end, domain=B, limit=50))
     urgent_all = sorted({t.id: t for t in urgent_all}.values(), key=lambda t: (t.due_at or 2**40, t.waiting_since))
-    counts = svc.tasks.counts(domain=B)
-    lines += ["",
-              f"📋 משימות פתוחות: *{counts['all_open']}*",
-              f"🔥 דחופות: *{len(urgent_all)}*",
-              f"💬 ממתינים למענה ממך: *{counts['waiting_on_me']}*"]
+    summary_at = len(lines)  # one sentence with the same numbers as the sections below, filled in at the end
 
     today = take(urgent_all) + take(svc.tasks.list(kinds=("commitment", "task"), domain=B, limit=30))
     waiting = take(svc.tasks.list(kinds=("followup", "quote"), domain=B, limit=30))
@@ -87,7 +92,7 @@ def daily(svc: AgentService, short_mode: bool | None = None) -> tuple[str, list[
 
     _section(svc, "❗ לטיפול היום", today, items, lines, limit)
     _section(svc, "💬 מחכים לתשובה ממך", waiting, items, lines, limit)
-    _section(svc, "⏳ ממתינים לאחרים", others, items, lines, limit)
+    _section(svc, "⏳ את מחכה לאחרים", others, items, lines, limit)
     meetings = 0
     if getattr(svc, "calendar", None):
         evs = svc.calendar.upcoming(days=2)
@@ -127,25 +132,29 @@ def daily(svc: AgentService, short_mode: bool | None = None) -> tuple[str, list[
         if mentions:
             lines += ["", f"*👥 הוזכרת בקבוצות ({len(mentions)})*"]
             for m in mentions[:limit]:
-                lines.append(f"• *{m.chat_name}* · {m.who}: \"{short(m.content, 60)}\"")
+                lines.append(f"• {m.who} בקבוצה *{m.chat_name}*: \"{clean(m.content, 80)}\"")
         docs = svc.store.documents(since=day0 - 86400, limit=10)
         if docs:
             lines += ["", f"*📎 קבצים חדשים ({len(docs)})*"]
             for m in docs[:limit]:
-                lines.append(f"• {m.filename or m.media_type} · {m.who} · {m.chat_name}")
-        act = svc.store.activity(since=day0 - 86400, limit=50)
-        if act:
-            total = sum(a["messages"] for a in act)
-            lines += ["", f"💬 פעילות מאתמול: {total} הודעות ב-{len(act)} צ'אטים"]
+                what = "🎙️ הקלטה" if m.media_type == "audio" else f"📎 {m.filename or 'קובץ'}"
+                where = f" (בקבוצה {m.chat_name})" if m.is_group and m.chat_name else ""
+                lines.append(f"• {what} {frm(m.who)}{where}")
     if not items and not meetings and not life:
         lines += ["", "אין משהו פתוח שדורש אותך כרגע ✨"]
+    gist = [x for x in (_count(len(today), "דבר אחד לטיפול היום", "דברים לטיפול היום"),
+                        _count(len(waiting), "אדם אחד מחכה לתשובה ממך", "אנשים מחכים לתשובה ממך"),
+                        _count(len(others), "את מחכה לאדם אחד", "את מחכה ל-{n} אנשים")) if x]
+    if gist:
+        lines[summary_at:summary_at] = ["", " · ".join(gist)]
     reminders = svc.db.query("SELECT text, due_at FROM reminders WHERE status = 'pending' AND due_at < ? ORDER BY due_at",
                              (day_end,))
     if reminders:
         lines += ["", "*⏰ תזכורות להיום*"] + [f"• {fmt_when(r['due_at'], svc.tz)} - {short(r['text'], 60)}" for r in reminders[:5]]
     new_chats = svc.perms.count_new_chats()
     if new_chats:
-        lines += ["", f"🆕 {new_chats} צ'אטים חדשים ממתינים להרשאה - כתבי *הרשאות*"]
+        lines += ["", ("🆕 צ'אט חדש מחכה שתחליטי אם לקרוא אותו" if new_chats == 1 else
+                       f"🆕 {new_chats} צ'אטים חדשים מחכים שתחליטי אם לקרוא אותם") + " - כתבי *הרשאות*"]
     lines += ["", SEP, "השיבי מספר לפרטים · *תפריט* · *" + ("מצב מלא" if short_mode else "מצב קצר") + "*"]
     return "\n".join(lines), items
 
