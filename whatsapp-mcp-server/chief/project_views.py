@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING
 from .conversation import MenuItem
 from .design import STATUS_HE as CHANGE_HE
 from .extraction import short
+from .hebrew import to
 from .projects import STAGES
 from .projects import STATUS_HE as PROJECT_HE
 from .timeutil import fmt_age, fmt_date, now_ts
@@ -131,7 +132,7 @@ def _next_step(d: dict, clarify: list, pending: list) -> str:
         return f"לברר עם {c['requested_by'] or 'הלקוח'} את {c['item']}" + (f" ב{c['space']}" if c["space"] else "")
     mine = [t for t in d["tasks"] if t.kind in ("followup", "quote")]
     if mine:
-        return f"לענות ל{mine[0].person_name or mine[0].chat_name}: \"{short(mine[0].title, 40)}\""
+        return f"לענות {to(mine[0].person_name or mine[0].chat_name)}: \"{short(mine[0].title, 40)}\""
     if pending:
         return f"לאשר או לדחות {len(pending)} בקשות שינוי"
     if d["tasks"]:

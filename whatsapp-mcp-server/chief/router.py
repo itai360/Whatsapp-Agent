@@ -23,6 +23,7 @@ from .channels.base import Inbound
 from .conversation import ConvState, MenuItem
 from .dates import parse_deadline, parse_when
 from .extraction import short
+from .hebrew import frm, to
 from .memory import KIND_HE
 from .nlu import Intent, parse
 from .permissions import LABELS_HE
@@ -167,7 +168,7 @@ class Router:
         if n == "cancel":
             d = svc.approvals.cancel()
             if d:
-                add(Reply(f"❌ הטיוטה ל{d.recipient_name} בוטלה. שום דבר לא נשלח."))
+                add(Reply(f"❌ הטיוטה {to(d.recipient_name)} בוטלה. שום דבר לא נשלח."))
             elif st.pending_action():
                 st.pending = {}
                 add(Reply("בוטל."))
@@ -526,7 +527,7 @@ class Router:
             d = svc.approvals.pending()
             if not d:
                 return Reply("✍️ אין טיוטה שממתינה לאישור.\nכדי לנסח: *נסחי תשובה לנועה* או *שלחי לנועה: טקסט*", view=spec)
-            text = (f"✍️ *טיוטה ממתינה ל{d.recipient_name}*\n\n{d.text}\n\n"
+            text = (f"✍️ *טיוטה ממתינה {to(d.recipient_name)}*\n\n{d.text}\n\n"
                     f"⏳ בתוקף עד {fmt_time(d.expires_at, svc.tz)}\nהקוד נשלח בהודעה שבה הוצגה הטיוטה.")
             return Reply(text + "\n1. 🔁 קוד חדש\n2. ❌ בטל", [MenuItem("קוד חדש", "draft_reissue", {}),
                                                             MenuItem("בטל", "draft_cancel", {})], spec)
@@ -620,7 +621,7 @@ class Router:
         if len(rows) == 1:
             chat = rows[0]
         who = chat.name if chat else name or "לקוח"
-        title = f"להוציא חשבונית ל{who}" + (f" - {details['amount']}" if details.get("amount") else "")
+        title = f"להוציא חשבונית {to(who)}" + (f" - {details['amount']}" if details.get("amount") else "")
         tid, _ = svc.tasks.create(title, "invoice", origin="manual", confidence=1.0, person_name=who,
                                   chat_jid=chat.jid if chat else "", chat_name=chat.name if chat else "",
                                   quote=arg, details=details)
@@ -1269,7 +1270,7 @@ class Router:
             if r.used_ai:
                 return self._agent_reply(r, st, res)
         st.pending = {"action": "draft_text", "jid": jid, "name": cname, "task_id": task_id, "expires": now_ts() + 900}
-        res.replies.append(Reply(f"✍️ מה לכתוב ל{cname}? כתבי את הנוסח ואכין טיוטה לאישור."))
+        res.replies.append(Reply(f"✍️ מה לכתוב {to(cname)}? כתבי את הנוסח ואכין טיוטה לאישור."))
 
     def _approve(self, code: str, res: Result) -> None:
         svc = self.svc
@@ -1277,7 +1278,7 @@ class Router:
         d = o.draft
         name = (d.recipient_name if d else "") or (d.recipient_jid if d else "")
         if o.status == "sent":
-            msg = f"✅ *נשלח ל{name}* ({fmt_time(now_ts(), svc.tz)})."
+            msg = f"✅ *נשלח {to(name)}* ({fmt_time(now_ts(), svc.tz)})."
             if d and d.task_id:
                 t = svc.tasks.get(d.task_id)
                 if t and t.is_open:
@@ -1287,8 +1288,8 @@ class Router:
                     svc.conv.save(st)
             return res.replies.append(Reply(msg))
         texts = {
-            "unknown": f"⚠️ *לא בטוח שההודעה ל{name} נשלחה* (לא התקבל אישור מוואטסאפ). בדקי בצ'אט לפני שליחה חוזרת.",
-            "failed": f"❌ השליחה ל{name} נכשלה: {o.message or (d.error if d else '')}",
+            "unknown": f"⚠️ *לא בטוח שההודעה {to(name)} נשלחה* (לא התקבל אישור מוואטסאפ). בדקי בצ'אט לפני שליחה חוזרת.",
+            "failed": f"❌ השליחה {to(name)} נכשלה: {o.message or (d.error if d else '')}",
             "rejected": f"❌ השליחה נחסמה: {o.message}",
             "wrong_code": "❌ קוד שגוי. בדוק את הקוד בהודעת הטיוטה.",
             "locked": "🔒 יותר מדי קודים שגויים - הטיוטה בוטלה. שום דבר לא נשלח.",
@@ -1620,7 +1621,7 @@ class Router:
         m = svc.store.message(message_id, chat_jid)
         if not m or not m.media_type:
             return res.replies.append(Reply("הקובץ לא זמין (ייתכן שהצ'אט הוסתר)."))
-        res.replies.append(Reply(f"📎 {m.filename or m.media_type} · מ{m.who} · {m.chat_name} · {fmt_when(m.ts, svc.tz)}",
+        res.replies.append(Reply(f"📎 {m.filename or m.media_type} · {frm(m.who)} · {m.chat_name} · {fmt_when(m.ts, svc.tz)}",
                                  media={"chat_jid": chat_jid, "message_id": message_id}, kind="file"))
 
     def _owner_file(self, inb: Inbound, st: ConvState, res: Result) -> None:

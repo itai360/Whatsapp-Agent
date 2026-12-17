@@ -11,6 +11,7 @@ import json
 
 from .db import Database
 from .extraction import short
+from .hebrew import frm, to
 from .settings import Settings
 from .tasks import Tasks
 from .timeutil import (
@@ -102,7 +103,7 @@ class Notifier:
         for tid in new_urgent:
             t = self.tasks.get(tid)
             if t and t.is_open and t.waiting_since >= armed - ARM_GRACE:
-                self.add("urgent", f"🔔 *דחוף מ{t.person_name or t.chat_name}*\n\"{short(t.quote, 160)}\"",
+                self.add("urgent", f"🔔 *דחוף {frm(t.person_name or t.chat_name)}*\n\"{short(t.quote, 160)}\"",
                          f"urgent:{t.id}", task_id=t.id, chat_jid=t.chat_jid, urgent=True)
         for t in self.tasks.list(kinds=("invoice",), limit=20):
             if t.waiting_since >= armed - ARM_GRACE and now_ts() - t.waiting_since <= WAITING_NUDGE_MAX_AGE:
@@ -151,7 +152,7 @@ class Notifier:
                 self.add("overdue_promise", f"{head}\n\"{short(t.quote, 140)}\"", f"overdue:{t.id}:{t.due_at}",
                          task_id=t.id, chat_jid=t.chat_jid, level="high")
             elif not t.due_at and days * 86400 <= ts - t.waiting_since <= WAITING_OTHERS_MAX and t.priority != "low":
-                self.add("waiting_others", f"⏳ *עדיין מחכה ל{who}* כבר {fmt_age(ts - t.waiting_since)}\n"
+                self.add("waiting_others", f"⏳ *עדיין מחכה {to(who)}* כבר {fmt_age(ts - t.waiting_since)}\n"
                                            f"\"{short(t.quote, 140)}\"",
                          f"waiting_others:{t.id}", task_id=t.id, chat_jid=t.chat_jid, level="normal")
         for t in self.tasks.list(kinds=("commitment", "task"), due_before=ts, limit=50):

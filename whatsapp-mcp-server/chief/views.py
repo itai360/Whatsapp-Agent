@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING
 from . import invoices as inv
 from .conversation import MenuItem
 from .extraction import short
+from .hebrew import to
 from .tasks import KIND_HE, PRIORITY_HE, STATUS_HE, Task
 from .timeutil import (
     HEB_WEEKDAYS,
@@ -115,7 +116,7 @@ def dashboard(svc: "AgentService") -> tuple[str, list[MenuItem]]:
         lines.append(f"🧾 חשבוניות להוצאה: *{n['invoices']}* · 📆 אירועים להכנסה ללו\"ז: *{ev}*")
     pending = svc.approvals.pending()
     if pending:
-        lines.append(f"✍️ טיוטה ממתינה לאישור ל{pending.recipient_name or pending.recipient_jid} · *טיוטות*")
+        lines.append(f"✍️ טיוטה ממתינה לאישור {to(pending.recipient_name or pending.recipient_jid)} · *טיוטות*")
     new_chats = svc.perms.count_new_chats()
     if new_chats:
         lines.append(f"🆕 צ'אטים ממתינים להרשאה: *{new_chats}*")
@@ -282,7 +283,7 @@ def task_detail(svc: "AgentService", t: Task) -> tuple[str, list[MenuItem]]:
         lines.append(f"_זוהה אוטומטית (ביטחון {int(t.confidence * 100)}%)_")
     acts: list[tuple[str, str, dict]] = [("✅ הוצאתי את החשבונית" if t.kind == "invoice" else "✅ טופל", "task_done", {})]
     if t.chat_jid and t.kind == "client_wait":
-        acts.append((f"📝 הכן תזכורת ל{short(who or t.chat_name, 20)}", "task_followup", {}))
+        acts.append((f"📝 הכן תזכורת {to(short(who or t.chat_name, 20))}", "task_followup", {}))
     elif t.chat_jid:
         acts.append(("✍️ נסח תשובה", "task_draft", {}))
     acts += [("⏰ תזכיר מחר", "task_remind", {"when": "מחר ב-9"}), ("⏰ תזכיר בעוד שעה", "task_remind", {"when": "בעוד שעה"})]
@@ -447,7 +448,7 @@ def perm_chat_view(svc: "AgentService", jid: str) -> tuple[str, list[MenuItem]]:
 
 def draft_card(d, code: str) -> str:
     return "\n".join([
-        f"✍️ *טיוטה ל{d.recipient_name or d.recipient_jid}*",
+        f"✍️ *טיוטה {to(d.recipient_name or d.recipient_jid)}*",
         f"📱 {d.recipient_jid.split('@')[0]}",
         "",
         d.text,

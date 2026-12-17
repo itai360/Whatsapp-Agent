@@ -22,8 +22,10 @@ from zoneinfo import ZoneInfo
 
 from . import calendar_events as cal
 from . import invoices as inv
+from .autoreply import AutoReplies
 from .dates import parse_deadline, parse_when
 from .db import Database
+from .hebrew import frm, to
 from .permissions import Permissions
 from .store import Msg, Store
 from .tasks import Tasks
@@ -131,9 +133,16 @@ class Extractor:
         self.tz = tz
         self.calendar = None  # set by the agent service (calendar_events.Calendar)
         self.analyzers: list = []  # set by the agent service: design work, finance, personal life, leads
+        self.auto = AutoReplies(db, tasks)  # the owner's automatic replies are not promises and not answers
+        self._undone: set[str] = set()
 
     def run(self, batch: int = 300) -> ExtractStats:
         st = ExtractStats(new_urgent=[])
+        if not self.db.kv_get("autoreply_sweep_v1"):
+            try:
+                st.resolved += self.auto.sweep()
+            finally:
+                self.db.kv_set("autoreply_sweep_v1", now_ts())
         cursor = int(self.db.kv_get("extract_cursor", 0) or 0)
         while True:
             rows = self.db.query(
@@ -160,17 +169,31 @@ class Extractor:
     # -- per message ------------------------------------------------------------------
     def process(self, m: Msg, st: ExtractStats) -> None:
         text = self._text(m)
-        if self.calendar is not None and text:
-            self._event(m, text, st)
-        if m.is_from_me:
-            self._outgoing(m, text, st)
-        else:
-            self._incoming(m, text, st)
+        if m.is_from_me and self.auto.is_auto(text):
+            # an away message / a saved reply sent to many: not a promise, not an answer
+            key = text.strip()
+            if key not in self._undone:
+                self._undone.add(key)
+                st.resolved += self.auto.undo(key)
+            return
+        if not self._school_group(m):
+            # kindergarten / school groups: no follow-ups, promises or calendar suggestions per message -
+            # only the actionable items the personal analyzer picks up, sent as one summary
+            if self.calendar is not None and text:
+                self._event(m, text, st)
+            if m.is_from_me:
+                self._outgoing(m, text, st)
+            else:
+                self._incoming(m, text, st)
         for a in self.analyzers:
             try:
                 a.process(m, text)
             except Exception:  # one analyzer never stops the others or the extraction cursor
                 log.exception("analyzer %s failed", type(a).__name__)
+
+    def _school_group(self, m: Msg) -> bool:
+        domains = getattr(self.tasks, "domains", None)
+        return bool(m.is_group and domains and domains.profile(m.chat_jid)["role"] == "school")
 
     def _event(self, m: Msg, text: str, st: ExtractStats) -> None:
         """A meeting / event with an explicit time -> a calendar suggestion (never added by itself)."""
@@ -254,12 +277,12 @@ class Extractor:
         who = m.sender_name or m.chat_name
         prio = priority_of(text)
         due = parse_deadline(text, to_local(m.ts, self.tz))
-        title = f"לענות ל{who}" + (f" ({m.chat_name})" if m.is_group else "") + f": {short(text, 60)}"
+        title = f"לענות {to(who)}" + (f" ({m.chat_name})" if m.is_group else "") + f": {short(text, 60)}"
         if kind == "quote":
-            title = f"הצעת מחיר ל{who}: {short(text, 60)}"
+            title = f"הצעת מחיר {to(who)}: {short(text, 60)}"
         quote = short(text, 300)
         if m.media_type == "document" and not text:
-            title = f"לעבור על קובץ מ{who}: {m.filename}"
+            title = f"לעבור על קובץ {frm(who)}: {m.filename}"
             quote = f"📎 {m.filename}"
             prio = "low"
         tid, created = self.tasks.create(
@@ -278,7 +301,7 @@ class Extractor:
     def _others_promise(self, m: Msg, text: str, due, st: ExtractStats) -> None:
         who = m.sender_name or m.chat_name
         tid, created = self.tasks.create(
-            f"מחכה ל{who}: {short(text, 60)}", "client_wait", person_name=who, person_jid=m.sender_jid,
+            f"מחכה {to(who)}: {short(text, 60)}", "client_wait", person_name=who, person_jid=m.sender_jid,
             chat_jid=m.chat_jid, chat_name=m.chat_name, source_message_ids=[m.id], quote=short(text, 300),
             waiting_since=m.ts, priority="normal", confidence=0.6,
             due_at=int(due.dt.timestamp()) if due else None, due_text=due.text if due else "",
@@ -292,7 +315,7 @@ class Extractor:
         for prev in self.store.messages(chat_jid=m.chat_jid, limit=8, until=m.ts):
             if prev.id != m.id and not prev.is_from_me and m.ts - prev.ts <= 3 * 86400:
                 details = inv.merge_details(details, inv.parse_details(prev.content or ""))
-        title = f"להוציא חשבונית ל{who}" + (f" - {details['amount']}" if details.get("amount") else "")
+        title = f"להוציא חשבונית {to(who)}" + (f" - {details['amount']}" if details.get("amount") else "")
         tid, created = self.tasks.create(
             title, "invoice", person_name=who, person_jid=m.chat_jid if not m.is_group else m.sender_jid,
             chat_jid=m.chat_jid, chat_name=m.chat_name, source_message_ids=[m.id], quote=short(text, 300),
@@ -328,8 +351,8 @@ class Extractor:
             if (deferral or promise) and not fulfil:
                 # "I'll send it Thursday" turns the request into a commitment that
                 # keeps the client's original words (and their deadline, if any)
-                title = (f"הבטחת ל{t.person_name}: {short(text, 60)}" if promise
-                         else f"לחזור ל{t.person_name}: {short(t.quote, 60)}")
+                title = (f"הבטחת {to(t.person_name)}: {short(text, 60)}" if promise
+                         else f"לחזור {to(t.person_name)}: {short(t.quote, 60)}")
                 converted |= self.tasks.convert(
                     t.id, "commitment", "open", title=title,
                     add_message_id=m.id, due_at=int(due.dt.timestamp()) if due else None,
@@ -364,7 +387,7 @@ class Extractor:
         if promise:
             who = m.chat_name
             tid, created = self.tasks.create(
-                f"הבטחת ל{who}: {short(text, 60)}", "commitment", person_name=who,
+                f"הבטחת {to(who)}: {short(text, 60)}", "commitment", person_name=who,
                 person_jid=m.chat_jid if not m.is_group else "", chat_jid=m.chat_jid, chat_name=m.chat_name,
                 source_message_ids=[m.id], quote=short(text, 300), waiting_since=m.ts, priority=priority_of(text),
                 due_at=int(due.dt.timestamp()) if due else None, due_text=due.text if due else "",
@@ -378,13 +401,13 @@ class Extractor:
             ask = bool(OWNER_ASK.search(text))
             who = m.chat_name
             if QUOTE_WORDS.search(text):
-                title = f"הצעת מחיר מ{who}"
+                title = f"הצעת מחיר {frm(who)}"
             elif PAY_ASK.search(text):
-                title = f"תשלום מ{who}"
+                title = f"תשלום {frm(who)}"
             elif APPROVAL_ASK.search(text):
-                title = f"אישור מ{who}: {short(text, 50)}"
+                title = f"אישור {frm(who)}: {short(text, 50)}"
             else:
-                title = f"מחכה ל{who}: {short(text, 60)}"
+                title = f"מחכה {to(who)}: {short(text, 60)}"
             ask_due = parse_deadline(text, local)
             self.tasks.create(
                 title, "client_wait", person_name=who,

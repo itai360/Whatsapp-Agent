@@ -110,7 +110,8 @@ def test_owner_commitment_overdue_alert(h):
     [c] = h.svc.tasks.list(kinds=("commitment",), chat_jid=CARPENTER)
     timeutil.set_clock_offset(c.due_at - int(time.time()) + 600)
     h.svc.tick()
-    notes = _notes(h, "overdue_commitment")
+    # only this chat: a seeded promise "עד יום חמישי" can be overdue too, depending on today's weekday
+    notes = [n for n in _notes(h, "overdue_commitment") if n["chat_jid"] == CARPENTER]
     assert len(notes) == 1 and "עבר המועד" in notes[0]["text"]
 
 

@@ -7,6 +7,8 @@ from __future__ import annotations
 import re
 from collections import Counter
 
+from .autoreply import says_automatic
+
 GREETINGS = ("בוקר טוב", "ערב טוב", "צהריים טובים", "היי", "הי", "היוש", "שלום", "אהלן", "הלו")
 EMOJIS = ("🙏", "😊", "🙂", "❤️", "💕", "✨", "🌸", "😘", "👍", "🤍", "💛", "🌷", "😍")
 DEFAULT = {"greeting": "היי", "emoji": "🙏", "short": False, "samples": 0}
@@ -18,8 +20,10 @@ def learn(db, perms, exclude: set[str] | tuple = (), limit: int = 300) -> dict:
     rows = db.query(
         f"SELECT m.chat_jid, m.content FROM messages m WHERE m.is_from_me = 1 AND m.content != '' "
         f"AND m.chat_jid NOT LIKE '%@g.us' AND {perms.vis('m.chat_jid')} ORDER BY m.ts DESC LIMIT ?", (limit,))
-    texts = [r["content"].strip() for r in rows
-             if r["chat_jid"].split("@")[0] not in exclude and 0 < len(r["content"].strip()) <= 300]
+    # each text once (a saved reply sent to many people is one vote), never an automatic reply
+    texts = list(dict.fromkeys(r["content"].strip() for r in rows
+                               if r["chat_jid"].split("@")[0] not in exclude and 0 < len(r["content"].strip()) <= 300
+                               and not says_automatic(r["content"])))
     if not texts:
         return dict(DEFAULT)
     greet, emoji = Counter(), Counter()

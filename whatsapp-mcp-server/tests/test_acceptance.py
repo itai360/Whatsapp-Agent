@@ -145,8 +145,8 @@ def test_24_followup_in_the_owners_style(make_svc):
     for i, jid in enumerate(("972500000061@s.whatsapp.net", "972500000062@s.whatsapp.net",
                              "972500000063@s.whatsapp.net")):
         _chat(h, jid, f"לקוחה {i}")
-        _msg(h, jid, "אהלן מה שלומך? שולחת עכשיו 😊", me=1, tick=False)
-        _msg(h, jid, "אהלן, מעולה תודה 😊", me=1, tick=False)
+        _msg(h, jid, f"אהלן מה שלומך? שולחת עכשיו את קובץ {i} 😊", me=1, tick=False)
+        _msg(h, jid, f"אהלן, מעולה תודה על {i} 😊", me=1, tick=False)
     _chat(h, CARPENTER, "נגרות משה")
     _msg(h, CARPENTER, "משה, תשלח לי בבקשה את הקטלוג המעודכן", me=1)
     [t] = h.svc.tasks.list(kinds=("client_wait",), chat_jid=CARPENTER)
