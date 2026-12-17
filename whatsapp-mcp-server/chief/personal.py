@@ -7,6 +7,11 @@ birthdays, appointments and small payments - plus the owner's shopping list.
 * Reminders only from an explicit day in the message: the evening before for things to bring, birthdays and
   appointments; the morning of for pickup changes and payments. Nothing personal appears in the business
   review, a project or a client draft.
+* Kindergarten / school chats (role "school") never send a message per item. What matters - what to bring, what
+  to prepare or sign, an event, a payment, a pickup change - is collected and sent as one short summary, and only
+  when there is something: in the evening at the owner's evening time, or soon after the messages stop when it is
+  for today (or for tomorrow and the evening summary already went out). Questions and chatter are ignored, and the
+  same thing posted twice is one item. The only other message is a pickup change on the morning itself.
 * Everything is keyed by chat_jid (purged with the chat) and read through the permission filter. The shopping
   list is the owner's own and has no chat.
 """
@@ -19,7 +24,15 @@ from datetime import timedelta
 from .dates import parse_when
 from .extraction import short
 from .finance import amounts, money
-from .timeutil import local_dt_at, now_ts, parse_hhmm, to_local
+from .timeutil import (
+    HEB_WEEKDAYS,
+    heb_weekday_index,
+    local_dt_at,
+    now_ts,
+    parse_hhmm,
+    start_of_local_day,
+    to_local,
+)
 
 BRING = re.compile(r"(?:להביא|יש להביא|נא להביא|תביאו|תביאי|לשלוח עם (?:הילד|הילדה|הילדים)|לא לשכוח (?:להביא|לשלוח))\s+"
                    r"(?:את\s+)?([^.!?\n]{2,70})")
@@ -36,10 +49,21 @@ PAY = re.compile(r"(?:לשלם|תשלום|להעביר|העברה)\b.{0,30}(?:ל
                  r"תשלום (?:לוועד|לגן|לצהרון|לחוג)|בביט|בפייבוקס|paybox|bit ל")
 DAY_WORD = re.compile(r"(?<![א-ת])[שוכ]?(?:מחר|מחרתיים|היום|ביום\s|יום\s+(?:ראשון|שני|שלישי|רביעי|חמישי|שישי|[א-ו]['׳])|בשבוע הבא|"
                       r"ב-?\d{1,2}[./]\d{1,2}|\d{1,2}[./]\d{1,2})")
+# kindergarten / school chats only: something to do or prepare, and events with a day
+TODO = re.compile(r"לחתום|למלא (?:את )?(?:ה)?טופס|להחזיר (?:את )?(?:ה)?(?:טופס|אישור|ספר)|אישור(?:י)? הורים|להירשם|"
+                  r"הרשמה (?:ל|עד)|לבוא (?:עם|ב(?:בגדי|לבן|תחפושת|פיג'מ|כובע))|להגיע (?:עם|ב(?:בגדי|לבן|תחפושת))|"
+                  r"ללבוש|להלביש|לבדוק (?:את )?(?:ה)?ראש|כינים|לא לשכוח|נא לדאוג|חובה (?:להביא|להגיע|ל)|"
+                  r"לשלוח (?:את )?(?:ה)?(?:טופס|אישור|תמונה|תמונות)")
+EVENT = re.compile(r"מסיב[הת]|יום (?:ה)?פיג'מ|יום ספורט|יום כיף|יום הורים|אסיפת הורים|ערב הורים|טיול|הצגה|מופע|טקס|"
+                   r"קבלת שבת|חגיגת|חגיגה|יום צילומים|צילומי|יום (?:ה)?תחפושות|יום לבן|יום צבע|פעילות (?:הורים|משותפת)")
+PAST = re.compile(r"(?<![א-ת])(?:היה|הייתה|היו|נהנו|נהנינו|נהנה|תודה על|איזה כיף היה|תמונות מה)(?![א-ת])")
+QUESTION = re.compile(r"^\s*(?:מה|מי|האם|מישהו|מישהי|יש למישהו|יש למישהי|מתי|איפה|למה|כמה|אפשר)(?![א-ת])")
+SCHOOL_KINDS = ("pickup_change", "bring", "payment", "errand", "birthday", "event")
+GAN_QUIET = 15 * 60  # a burst of messages goes out together, after the group calms down
 KIND_HE = {"bring": "להביא", "pickup_change": "שינוי באיסוף", "package": "חבילה", "birthday": "יום הולדת",
-           "appointment": "תור", "errand": "סידור", "payment": "תשלום"}
+           "appointment": "תור", "errand": "לעשות", "payment": "תשלום", "event": "אירוע"}
 KIND_ICON = {"bring": "🎒", "pickup_change": "🚸", "package": "📦", "birthday": "🎂", "appointment": "🩺", "errand": "📝",
-             "payment": "💳"}
+             "payment": "💳", "event": "🎉"}
 NOT_PERSONAL_ROLES = ("client", "supplier", "contractor")
 
 
@@ -74,6 +98,8 @@ class Personal:
             return
         personal = prof["domain"] == "personal"
         due = self._due(text, m.ts)
+        if prof["role"] == "school":
+            return self._school(m, text, due)
         if personal and BIRTHDAY.search(text) and due:
             return self._add(m, "birthday", short(text, 80), due, text)
         if personal and PICKUP.search(text) and due:
@@ -103,17 +129,57 @@ class Personal:
                                   data={"items": [["✅ אספתי", "pitem_done", {"item_id": iid}]]})
         return None
 
+    def _school(self, m, text: str, due: int | None) -> int | None:
+        """Kindergarten / school: only what the owner has to know, do or prepare - one item per message."""
+        if text.strip().endswith("?") or QUESTION.match(text):
+            return None  # another parent asking
+        if PICKUP.search(text) and due:
+            return self._add(m, "pickup_change", short(text, 90), due, text, merge=True)
+        b = BRING.search(text)
+        if b:
+            what = DAY_WORD.sub("", b.group(1)).strip(" ,-")
+            if len(what) >= 2:
+                return self._add(m, "bring", "להביא " + what, due, text, merge=True)
+        if PAY.search(text):
+            a = amounts(text)
+            return self._add(m, "payment", short(text, 70) + (f" ({money(max(a))})" if a else ""), due, text, merge=True)
+        if TODO.search(text):
+            return self._add(m, "errand", short(text, 90), due, text, merge=True)
+        if due and not PAST.search(text):
+            if BIRTHDAY.search(text):
+                return self._add(m, "birthday", short(text, 90), due, text, merge=True)
+            if EVENT.search(text):
+                return self._add(m, "event", short(text, 90), due, text, merge=True)
+        return None
+
+    def is_school(self, chat_jid: str) -> bool:
+        return bool(self.domains) and self.domains.profile(chat_jid)["role"] == "school"
+
     def _due(self, text: str, ts: int) -> int | None:
         if not DAY_WORD.search(text):
             return None
         w = parse_when(text, to_local(ts, self.tz), default_hour=8)
         return int(w.dt.timestamp()) if w else None
 
-    def _add(self, m, kind: str, what: str, due: int | None, text: str) -> int | None:
+    def _add(self, m, kind: str, what: str, due: int | None, text: str, merge: bool = False) -> int | None:
+        if merge and self._same_open(m.chat_jid, kind, what, due):
+            return None  # the same thing posted again (a reminder, a forward)
         cur = self.db.execute(
             "INSERT OR IGNORE INTO personal_items(chat_jid, kind, text, due_at, status, quote, source_message_id, created_at) "
             "VALUES (?,?,?,?, 'open', ?,?,?)", (m.chat_jid, kind, what, due, short(text, 300), m.id, now_ts()))
         return cur.lastrowid if cur.rowcount else None
+
+    def _same_open(self, chat_jid: str, kind: str, what: str, due: int | None) -> bool:
+        words = set(re.findall(r"[א-תA-Za-z0-9']{2,}", what))
+        day = to_local(due, self.tz).date() if due else None
+        for r in self.db.query("SELECT text, due_at FROM personal_items WHERE chat_jid = ? AND kind = ? AND status = 'open' "
+                               "AND created_at >= ?", (chat_jid, kind, now_ts() - 10 * 86400)):
+            if (to_local(r["due_at"], self.tz).date() if r["due_at"] else None) != day:
+                continue
+            other = set(re.findall(r"[א-תA-Za-z0-9']{2,}", r["text"]))
+            if words and other and len(words & other) / min(len(words), len(other)) >= 0.6:
+                return True
+        return False
 
     # -- reading / updating -------------------------------------------------------------------
     def items(self, kinds: tuple | None = None, until: int | None = None, include_past_days: int = 1) -> list[dict]:
@@ -143,10 +209,14 @@ class Personal:
             return 0
         now = now_ts()
         hh, mm = parse_hhmm(self.settings.get("personal_evening_time") or "20:00")
-        n = 0
+        n = self.gan_tick()
         for p in self.db.query(
                 f"SELECT p.* FROM personal_items p WHERE p.status = 'open' AND p.due_at BETWEEN ? AND ? "
-                f"AND p.kind != 'package' AND {self.perms.vis('p.chat_jid')}", (now, now + 40 * 3600)):
+                f"AND p.kind != 'package' AND {self.perms.vis('p.chat_jid')}", (now - 12 * 3600, now + 40 * 3600)):
+            if self.is_school(p["chat_jid"]) and p["kind"] != "pickup_change":
+                continue  # in the kindergarten summary
+            if p["due_at"] < now and p["kind"] not in ("pickup_change", "payment"):
+                continue
             local = to_local(p["due_at"], self.tz)
             if p["kind"] in ("pickup_change", "payment"):
                 at = local_dt_at(self.tz, local, 7, 30).timestamp()
@@ -163,6 +233,62 @@ class Personal:
                                  data={"items": [["✅ סגור", "pitem_done", {"item_id": p["id"]}]]}):
                 n += 1
         return n
+
+    # -- kindergarten summary -------------------------------------------------------------------------
+    def _school_rows(self, where: str, params: tuple) -> list[dict]:
+        rows = self.db.query(f"SELECT p.* FROM personal_items p WHERE p.status = 'open' AND p.kind IN "
+                             f"({','.join('?' * len(SCHOOL_KINDS))}) AND {self.perms.vis('p.chat_jid')} AND {where} "
+                             "ORDER BY p.due_at IS NULL, p.due_at, p.id", (*SCHOOL_KINDS, *params))
+        return [dict(r) for r in rows if self.is_school(r["chat_jid"])]
+
+    def gan_tick(self) -> int:
+        """One summary of what matters in the kindergarten chats - only when there is something."""
+        if not self.notifier:
+            return 0
+        now = now_ts()
+        local = to_local(now, self.tz)
+        day0 = start_of_local_day(self.tz, now)
+        day1 = start_of_local_day(self.tz, day0 + 36 * 3600)
+        day2 = start_of_local_day(self.tz, day1 + 36 * 3600)
+        hh, mm = parse_hhmm(self.settings.get("personal_evening_time") or "20:00")
+        evening = int(local_dt_at(self.tz, local, hh, mm).timestamp())
+        new = self._school_rows("p.summarized_at IS NULL AND p.created_at >= ? AND (p.due_at IS NULL OR p.due_at >= ?)",
+                                (now - 3 * 86400, day0))
+        evening_due = now >= evening and self.db.kv_get("gan_summary_evening") != local.date().isoformat()
+        if evening_due:
+            self.db.kv_set("gan_summary_evening", local.date().isoformat())
+            ids = {r["id"] for r in new}
+            tomorrow = [r for r in self._school_rows("p.due_at >= ? AND p.due_at < ?", (day1, day2)) if r["id"] not in ids]
+            return self._send_gan(new + tomorrow, evening=True)
+        soon = [r for r in new if r["due_at"] and (r["due_at"] < day1 or (r["due_at"] < day2 and now >= evening))]
+        if soon and all(now - r["created_at"] >= GAN_QUIET for r in new):
+            return self._send_gan(new, evening=False)
+        return 0
+
+    def _send_gan(self, rows: list[dict], evening: bool) -> int:
+        if not rows:
+            return 0
+        rows.sort(key=lambda r: (r["due_at"] is None, r["due_at"] or 0, r["id"]))
+        chats = {r["chat_jid"] for r in rows}
+        names = {j: self.store.chat_name(j) for j in chats}
+        head = "🎒 *חשוב לדעת מ" + (names[next(iter(chats))] if len(chats) == 1 else "קבוצות הגן") + "*"
+        if evening:
+            head = "🌙 " + head[2:]
+        items = []
+        for r in rows[:12]:
+            when = _day_label(r["due_at"], self.tz)
+            body = r["text"] if r["kind"] in ("bring", "payment") else r["quote"] or r["text"]
+            label = f"{KIND_ICON[r['kind']]} {when + ': ' if when else ''}{short(body, 90)}"
+            if len(chats) > 1:
+                label += f" · {short(names[r['chat_jid']], 20)}"
+            items.append([label, "pitem", {"item_id": r["id"]}])
+        text = head + "\nהשיבי מספר לפרטים או כדי לסמן שטיפלת"
+        if self.notifier.add("gan_summary", text, f"gan:{now_ts()}:{rows[0]['id']}", level="high",
+                             data={"items": items}):
+            self.db.execute(f"UPDATE personal_items SET summarized_at = ? WHERE id IN ({','.join('?' * len(rows))})",
+                            (now_ts(), *[r["id"] for r in rows]))
+            return 1
+        return 0
 
     # -- shopping list (the owner's own) ------------------------------------------------------------
     def shop_add(self, text: str) -> list[str]:
@@ -194,3 +320,17 @@ class Personal:
 
     def shop_clear(self, all_items: bool = False) -> int:
         return self.db.execute("DELETE FROM shopping_list" + ("" if all_items else " WHERE done = 1")).rowcount
+
+
+def _day_label(ts: int | None, tz) -> str:
+    if not ts:
+        return ""
+    d = to_local(ts, tz)
+    delta = (d.date() - to_local(now_ts(), tz).date()).days
+    if delta == 0:
+        return "היום"
+    if delta == 1:
+        return "מחר"
+    if delta == 2:
+        return "מחרתיים"
+    return f"יום {HEB_WEEKDAYS[heb_weekday_index(d)]} {d:%d/%m}"

@@ -121,7 +121,9 @@ def daily(svc: AgentService, short_mode: bool | None = None) -> tuple[str, list[
     if not short_mode:
         _section(svc, "📅 דדליינים השבוע", deadlines, items, lines, limit)
         mentions = svc.store.messages(since=day0 - 86400, limit=40)
-        mentions = [m for m in mentions if m.mentions_me and m.is_group]
+        # kindergarten groups never show here: what matters there comes in their own summary
+        mentions = [m for m in mentions if m.mentions_me and m.is_group
+                    and svc.domains.profile(m.chat_jid)["role"] != "school"]
         if mentions:
             lines += ["", f"*👥 הוזכרת בקבוצות ({len(mentions)})*"]
             for m in mentions[:limit]:

@@ -19,7 +19,8 @@ ACTIONS = ("shop_toggle", "shop_clear_done", "pitem", "pitem_done")
 VIEWS = ("shopping", "life", "pitem")
 LIFE_KINDS = {"חבילות": ("package",), "תורים": ("appointment",), "ימי הולדת": ("birthday",), "ימי הולדות": ("birthday",),
               "מה להביא לגן": ("bring",), "מה צריך להביא לגן": ("bring",), "מה להביא מחר": ("bring",),
-              "גן": ("bring", "pickup_change", "payment"), "הגן": ("bring", "pickup_change", "payment")}
+              "גן": ("bring", "pickup_change", "payment", "errand", "event"),
+              "הגן": ("bring", "pickup_change", "payment", "errand", "event")}
 
 
 def _numbered(lines: list[str], items: list[MenuItem]) -> list[str]:

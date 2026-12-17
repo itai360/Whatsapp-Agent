@@ -3,6 +3,7 @@ from an explicit day), pickup changes, packages, birthdays and appointments, the
 digest's own section, strict separation from business screens, a hidden chat and the purge.
 Synthetic chats only (fictional 9725000000xx numbers)."""
 
+import json
 from datetime import timedelta
 
 from test_projects import VILLA, _chat, _msg, _notes, _pick, _villa
@@ -43,28 +44,70 @@ def test_kindergarten_bring_and_pickup_reminders(make_svc):
     h = _svc(make_svc)
     _chat(h, GAN, "גן שקד - הורים")
     _msg(h, GAN, "הורים יקרים, מחר יום פיג'מות - נא להביא פיג'מה ובובה", sender=TEACHER, name="הגננת")
-    _msg(h, GAN, "בבקשה להביא כובע לטיולים", sender=TEACHER, name="הגננת")  # no day - no reminder, never invented
+    _msg(h, GAN, "בבקשה להביא כובע לטיולים", sender=TEACHER, name="הגננת")  # no day - never invented
     [bring, undated] = _items(h, "bring")
     assert bring["text"] == "להביא פיג'מה ובובה" and bring["due_at"]
     assert undated["due_at"] is None
-    assert not _notes(h, "personal_due")  # Sunday morning: too early
+    assert not _notes(h, "gan_summary") and not _notes(h, "personal_due")  # Sunday morning: nothing yet
     out = h.say("מה להביא לגן")
     assert "פיג'מה" in out and "כובע" in out
 
-    _at(h, 0, 20, 5)  # the evening before
+    _at(h, 0, 20, 5)  # the evening: one summary with both
     h.svc.tick()
-    [due] = _notes(h, "personal_due")
-    assert "מחר" in due["text"] and "פיג'מה" in due["text"]
+    [summary] = _notes(h, "gan_summary")
+    assert "גן שקד" in summary["text"]
+    labels = [it[0] for it in json.loads(summary["data"])["items"]]
+    assert any("מחר" in lb and "פיג'מה" in lb for lb in labels) and any("כובע" in lb for lb in labels)
     h.svc.tick()
-    assert len(_notes(h, "personal_due")) == 1  # once
+    assert len(_notes(h, "gan_summary")) == 1 and not _notes(h, "personal_due")  # once, no extra reminders
 
-    # a pickup change: an alert at once, a reminder on the morning itself
-    _msg(h, GAN, "שימו לב: מחרתיים יום קצר, האיסוף ב-12:30", sender=TEACHER, name="הגננת")
-    [pick] = _notes(h, "pickup_change")
-    assert pick["level"] == "high" and "12:30" in pick["text"]
-    _at(h, 2, 7, 35)
+    # a pickup change for tomorrow, posted in the morning: no alert of its own, it waits for the evening summary
+    _at(h, 1, 10)
+    _msg(h, GAN, "שימו לב: מחר יום קצר, האיסוף ב-12:30", sender=TEACHER, name="הגננת")
+    assert not _notes(h, "pickup_change") and len(_notes(h, "gan_summary")) == 1
+    _at(h, 1, 20, 5)
+    h.svc.tick()
+    assert "12:30" in _notes(h, "gan_summary")[-1]["data"]
+    _at(h, 2, 7, 35)  # the morning itself
     h.svc.tick()
     assert any("היום: שינוי באיסוף" in n["text"] for n in _notes(h, "personal_due"))
+
+
+def test_kindergarten_chatter_sends_nothing(make_svc):
+    h = _svc(make_svc)
+    _chat(h, GAN, "גן שקד - הורים")
+    for text in ("בוקר טוב לכולם ☀️", "מה צריך להביא מחר?", "מישהי יודעת מתי הטיול?", "תודה רבה לגננות! 🙏",
+                 "איזה כיף היה היום בטיול", "@972500000001 תודה!"):
+        _msg(h, GAN, text, sender=MOM, name="הורה")
+    _at(h, 0, 20, 5)
+    h.svc.tick()
+    assert not h.svc.db.query("SELECT 1 FROM personal_items")
+    assert not _notes(h, "gan_summary")  # nothing important - no message at all
+    assert not h.svc.tasks.list()  # and no follow-ups from the group either
+
+
+def test_kindergarten_today_goes_out_soon_and_once(make_svc):
+    h = _svc(make_svc)
+    _chat(h, GAN, "גן שקד - הורים")
+    _at(h, 0, 7, 0)
+    _msg(h, GAN, "הורים, היום יום לבן - נא להגיע בבגדי לבן", sender=TEACHER, name="הגננת")
+    _msg(h, GAN, "הורים, היום יום לבן - נא להגיע בבגדי לבן!!", sender=TEACHER, name="הגננת")  # posted twice
+    _msg(h, GAN, "וגם תשלום לוועד 50 ש\"ח בביט עד היום", sender=MOM, name="נציגת ועד")
+    assert not _notes(h, "gan_summary")  # the group is still busy
+    _at(h, 0, 7, 20)
+    h.svc.tick()
+    [summary] = _notes(h, "gan_summary")
+    labels = [it[0] for it in json.loads(summary["data"])["items"]]
+    assert len(labels) == 2 and any("לבן" in lb and "היום" in lb for lb in labels)
+    assert any("💳" in lb and "50" in lb for lb in labels)
+    _at(h, 0, 20, 5)  # nothing new in the evening: no evening message
+    h.svc.tick()
+    assert len(_notes(h, "gan_summary")) == 1
+    # the summary's items can be opened and closed by number
+    h.svc.send_notification(_notes(h, "gan_summary")[0])
+    _pick(h, lambda it: it.action == "pitem")
+    _pick(h, lambda it: it.action == "pitem_done")
+    assert h.svc.db.scalar("SELECT COUNT(1) FROM personal_items WHERE status = 'done'", (), 0) == 1
 
 
 def test_birthday_appointment_and_package(make_svc):
