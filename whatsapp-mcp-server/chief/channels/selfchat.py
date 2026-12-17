@@ -35,7 +35,7 @@ class SelfChatChannel(AssistantChannel):
         self._other: list[dict] = []
 
     def poll(self) -> list[Inbound]:
-        cursor = int(self.db.kv_get("assistant_events_cursor", -1) or -1)
+        cursor = int(self.db.kv_get("assistant_events_cursor", -1))  # 0 is a valid cursor
         if cursor < 0:
             # first start: do not execute anything that happened before the agent existed
             cursor = int(self.db.scalar("SELECT MAX(seq) FROM events", (), 0) or 0)

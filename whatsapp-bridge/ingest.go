@@ -208,12 +208,27 @@ func (b *Bridge) normalizeUser(ctx context.Context, jid, alt types.JID) types.JI
 }
 
 func (b *Bridge) isAssistantChat(normalized, raw types.JID) bool {
+	if b.cfg.assistantRole() {
+		// the agent's own number: the assistant chat is the private chat with the owner
+		return isNumber(normalized, b.cfg.OwnerPhone) || isNumber(raw, b.cfg.OwnerPhone)
+	}
 	if b.cfg.AssistantChannel != "self_chat" {
 		return false
 	}
 	pn, lid := b.ownIDs()
 	n, r := normalized.ToNonAD(), raw.ToNonAD()
 	return (!pn.IsEmpty() && (n == pn || r == pn)) || (!lid.IsEmpty() && (n == lid || r == lid))
+}
+
+// isNumber: a private chat / user JID of this phone number.
+func isNumber(j types.JID, phone string) bool {
+	return phone != "" && j.User == phone && j.Server == types.DefaultUserServer
+}
+
+// isAgentNumberChat: on the main bridge, the owner's chat with the agent's own number. It belongs to the
+// assistant bridge and is never stored or analysed here.
+func (b *Bridge) isAgentNumberChat(j types.JID) bool {
+	return !b.cfg.assistantRole() && isNumber(j, b.cfg.AssistantPhone)
 }
 
 func (b *Bridge) mentionsMe(ci *waE2E.ContextInfo) bool {
@@ -349,6 +364,12 @@ func (b *Bridge) processMessage(ctx context.Context, evt *events.Message, source
 	chatJID := chat.String()
 	sender := b.normalizeUser(ctx, info.Sender, info.SenderAlt)
 
+	if b.cfg.assistantRole() && (info.IsGroup || !b.isAssistantChat(chat, info.Chat)) {
+		return resultSkipped // the agent's number reads nobody but the owner, and keeps nothing else
+	}
+	if b.isAgentNumberChat(chat) {
+		return resultSkipped
+	}
 	if pm := evt.Message.GetProtocolMessage(); pm != nil {
 		return b.handleProtocol(ctx, chat, chatJID, pm, info.Timestamp)
 	}
@@ -401,6 +422,13 @@ func (b *Bridge) processMessage(ctx context.Context, evt *events.Message, source
 func (b *Bridge) handleAssistantMessage(sm *StoredMessage) ingestResult {
 	fromAgent := b.store.IsOwnOutbound(sm.ID) ||
 		(b.cfg.AgentPrefix != "" && strings.HasPrefix(strings.TrimSpace(sm.Content), b.cfg.AgentPrefix))
+	// self chat: the owner writes from her own account (IsFromMe). Agent's number: she is the other side, and
+	// anything sent from the agent's account itself is never a command.
+	ownerWrote := sm.IsFromMe
+	if b.cfg.assistantRole() {
+		fromAgent = fromAgent || sm.IsFromMe
+		ownerWrote = !sm.IsFromMe
+	}
 	am := &AssistantMessage{StoredMessage: *sm, FromAgent: fromAgent}
 	inserted, err := b.store.StoreAssistantMessage(am)
 	if err != nil {
@@ -415,7 +443,7 @@ func (b *Bridge) handleAssistantMessage(sm *StoredMessage) ingestResult {
 	}
 	// Only live messages written by the owner can command the agent.
 	// History sync and anything not from the owner never trigger it.
-	if sm.Source != "live" || !sm.IsFromMe {
+	if sm.Source != "live" || !ownerWrote {
 		return resultAssistant
 	}
 	_ = b.store.AddEvent("assistant_message", sm.ChatJID, sm.ID, sm.Timestamp, map[string]any{
@@ -453,6 +481,9 @@ func (b *Bridge) handleProtocol(ctx context.Context, chat types.JID, chatJID str
 // whatsmeow's ParseWebMessage so history and live messages share one policy
 // path. History messages are tagged source=history and never wake the agent.
 func (b *Bridge) handleHistorySync(ctx context.Context, hs *events.HistorySync) {
+	if b.cfg.assistantRole() {
+		return // old messages never command the agent, and the agent's number keeps no history
+	}
 	convs := hs.Data.GetConversations()
 	stored, blocked := 0, 0
 	for _, conv := range convs {
@@ -463,7 +494,7 @@ func (b *Bridge) handleHistorySync(ctx context.Context, hs *events.HistorySync) 
 		// Refresh the chat name from the richer history metadata.
 		if jid.Server == types.GroupServer || jid.Server == types.DefaultUserServer || jid.Server == types.HiddenUserServer {
 			norm := jid.ToNonAD()
-			if !b.isAssistantChat(norm, norm) {
+			if !b.isAssistantChat(norm, norm) && !b.isAgentNumberChat(norm) {
 				if name := b.chatName(ctx, norm, norm.String(), historyPushName(conv), false, conv); name != "" {
 					var latest time.Time
 					if msgs := conv.GetMessages(); len(msgs) > 0 {

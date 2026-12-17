@@ -70,6 +70,11 @@ class AgentService(Core):
         self.snd = Snd(self.db, self.settings, self.tasks, self.tz, cfg.snd_url,
                        Path(cfg.snd_token_file) if cfg.snd_token_file else cfg.data_dir / "private" / "snd_agent_token")
         self.perms.on_change = self._on_policy_change
+        if cfg.assistant_phone:
+            # the chat with the agent's own number is the agent itself: never stored or analysed
+            jid = f"{cfg.assistant_phone}@s.whatsapp.net"
+            if self.perms.get(jid) != "never_store":
+                self.perms.set(jid, "never_store", actor="system")
         self._lock = threading.RLock()
         self._stop = threading.Event()
         self._status_cache: tuple[float, dict] = (0.0, {})
@@ -245,7 +250,7 @@ class AgentService(Core):
     def _process_events(self) -> int:
         """Bridge events other than assistant messages: edits / deletions
         (re-index), connection changes. Separate cursor from the channel."""
-        cursor = int(self.db.kv_get("bridge_events_cursor", -1) or -1)
+        cursor = int(self.db.kv_get("bridge_events_cursor", -1))  # 0 is a valid cursor
         if cursor < 0:
             cursor = int(self.db.scalar("SELECT MAX(seq) FROM events", (), 0) or 0)
             self.db.kv_set("bridge_events_cursor", cursor)

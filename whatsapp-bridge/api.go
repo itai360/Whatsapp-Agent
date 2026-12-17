@@ -25,6 +25,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -85,6 +86,10 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 }
 
 func (b *Bridge) auth(next http.HandlerFunc) http.HandlerFunc {
+	return b.authLimit(next, 1<<20)
+}
+
+func (b *Bridge) authLimit(next http.HandlerFunc, maxBody int64) http.HandlerFunc {
 	expected := []byte("Bearer " + b.cfg.APIToken)
 	return func(w http.ResponseWriter, r *http.Request) {
 		got := []byte(r.Header.Get("Authorization"))
@@ -92,7 +97,18 @@ func (b *Bridge) auth(next http.HandlerFunc) http.HandlerFunc {
 			writeJSON(w, http.StatusUnauthorized, map[string]any{"success": false, "message": "unauthorized"})
 			return
 		}
-		r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+		r.Body = http.MaxBytesReader(w, r.Body, maxBody)
+		next(w, r)
+	}
+}
+
+// mainOnly: endpoints that make no sense on the agent's own number (it reads nobody but the owner).
+func (b *Bridge) mainOnly(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if b.cfg.assistantRole() {
+			writeJSON(w, http.StatusForbidden, map[string]any{"success": false, "message": "not available on the assistant number"})
+			return
+		}
 		next(w, r)
 	}
 }
@@ -107,14 +123,20 @@ func (b *Bridge) Routes() *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", b.handleHealth)
 	mux.HandleFunc("GET /api/status", b.auth(b.handleStatus))
-	mux.HandleFunc("POST /api/send", b.auth(b.handleSend))
+	sendLimit := int64(1 << 20)
+	if b.cfg.assistantRole() {
+		// files for the owner travel inline (base64) to the agent's number
+		sendLimit = min(b.cfg.MaxMediaBytes, 32<<20)*4/3 + 64<<10
+	}
+	mux.HandleFunc("POST /api/send", b.authLimit(b.handleSend, sendLimit))
 	mux.HandleFunc("POST /api/download", b.auth(b.handleDownload))
+	mux.HandleFunc("GET /api/events", b.auth(b.handleEvents))
 	mux.HandleFunc("POST /api/policy/reload", b.auth(b.handlePolicyReload))
-	mux.HandleFunc("GET /api/groups/members", b.auth(b.handleGroupMembers))
+	mux.HandleFunc("GET /api/groups/members", b.auth(b.mainOnly(b.handleGroupMembers)))
 	mux.HandleFunc("POST /api/revoke", b.auth(b.handleRevoke))
 	mux.HandleFunc("POST /api/kill", b.auth(b.handleKill))
 	mux.HandleFunc("POST /api/resume", b.auth(b.handleResume))
-	mux.HandleFunc("POST /api/directory/sync", b.auth(b.handleDirectorySync))
+	mux.HandleFunc("POST /api/directory/sync", b.auth(b.mainOnly(b.handleDirectorySync)))
 	mux.HandleFunc("POST /api/relink", b.auth(b.handleRelink))
 	return mux
 }
@@ -137,6 +159,7 @@ func (b *Bridge) handleStatus(w http.ResponseWriter, r *http.Request) {
 		"own_jid":               pn.String(),
 		"own_lid":               lid.String(),
 		"assistant_channel":     b.cfg.AssistantChannel,
+		"bridge_role":           b.cfg.BridgeRole,
 		"kill_switch":           b.killed.Load(),
 		"connection_state":      b.store.GetKV("connection_state"),
 		"last_connected_at":     b.store.GetKV("last_connected_at"),
@@ -198,6 +221,31 @@ func decodeInlineFile(f *InlineFile) ([]byte, error) {
 	return data, nil
 }
 
+var ownerFileName = regexp.MustCompile(`^[^/\\\x00-\x1f]{1,120}$`)
+
+// decodeOwnerFile: on the agent's own number, a file for the owner (a document or a picture she asked to see)
+// travels inline. Plain file name, size cap; it can only ever go to the owner.
+func (b *Bridge) decodeOwnerFile(f *InlineFile) ([]byte, error) {
+	if !ownerFileName.MatchString(f.Filename) || strings.Contains(f.Filename, "..") {
+		return nil, errors.New("attachment file name must be a plain name")
+	}
+	if f.MimeType == "" || len(f.MimeType) > 100 {
+		return nil, errors.New("attachment mime type is required")
+	}
+	limit := min(b.cfg.MaxMediaBytes, 32<<20)
+	if int64(base64.StdEncoding.DecodedLen(len(f.Data))) > limit+3 {
+		return nil, errors.New("attachment too large")
+	}
+	data, err := base64.StdEncoding.DecodeString(f.Data)
+	if err != nil {
+		return nil, errors.New("attachment is not valid base64")
+	}
+	if len(data) == 0 || int64(len(data)) > limit {
+		return nil, errors.New("attachment size out of range")
+	}
+	return data, nil
+}
+
 type SendResponse struct {
 	Success   bool   `json:"success"`
 	Message   string `json:"message"`
@@ -228,6 +276,10 @@ func (b *Bridge) handleSend(w http.ResponseWriter, r *http.Request) {
 		reject(w, http.StatusForbidden, "attachments are only accepted for kind=assistant, without media")
 		return
 	}
+	if b.cfg.assistantRole() && (req.Kind != "assistant" || req.Media != nil) {
+		reject(w, http.StatusForbidden, "the assistant number only sends to the owner (kind=assistant), never media of other chats")
+		return
+	}
 	if strings.TrimSpace(req.Message) == "" && req.Media == nil && req.Attachment == nil {
 		reject(w, http.StatusBadRequest, "message or media is required")
 		return
@@ -241,24 +293,28 @@ func (b *Bridge) handleSend(w http.ResponseWriter, r *http.Request) {
 	text := req.Message
 	switch req.Kind {
 	case "assistant":
-		if b.cfg.AssistantChannel != "self_chat" {
-			reject(w, http.StatusForbidden, "assistant channel is not the self-chat on this bridge")
-			return
+		var owner types.JID
+		if b.cfg.assistantRole() {
+			owner = types.NewJID(b.cfg.OwnerPhone, types.DefaultUserServer) // the agent's number writes to her
+		} else {
+			if b.cfg.AssistantChannel != "self_chat" {
+				reject(w, http.StatusForbidden, "assistant channel is not the self-chat on this bridge")
+				return
+			}
+			if owner, _ = b.ownIDs(); owner.IsEmpty() {
+				reject(w, http.StatusServiceUnavailable, "own JID unknown (not logged in)")
+				return
+			}
 		}
-		pn, _ := b.ownIDs()
-		if pn.IsEmpty() {
-			reject(w, http.StatusServiceUnavailable, "own JID unknown (not logged in)")
-			return
-		}
-		if req.Recipient != "" && req.Recipient != "assistant" && req.Recipient != pn.String() {
-			reject(w, http.StatusForbidden, "kind=assistant can only send to the owner's own chat")
+		if req.Recipient != "" && req.Recipient != "assistant" && req.Recipient != owner.String() {
+			reject(w, http.StatusForbidden, "kind=assistant can only send to the owner")
 			return
 		}
 		if !b.assistantLimiter.Allow() {
 			reject(w, http.StatusTooManyRequests, "assistant send rate limit exceeded")
 			return
 		}
-		to = pn
+		to = owner
 		if b.cfg.AgentPrefix != "" && text != "" && !strings.HasPrefix(text, b.cfg.AgentPrefix) {
 			text = b.cfg.AgentPrefix + " " + text
 		}
@@ -291,6 +347,18 @@ func (b *Bridge) handleSend(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	var fileData []byte
+	if req.Attachment != nil {
+		decodeFile := decodeInlineFile
+		if b.cfg.assistantRole() {
+			decodeFile = b.decodeOwnerFile
+		}
+		var err error
+		if fileData, err = decodeFile(req.Attachment); err != nil {
+			reject(w, http.StatusBadRequest, err.Error())
+			return
+		}
+	}
 	if !b.connected() {
 		reject(w, http.StatusServiceUnavailable, "not connected to WhatsApp")
 		return
@@ -319,12 +387,8 @@ func (b *Bridge) handleSend(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	} else if req.Attachment != nil {
-		data, err := decodeInlineFile(req.Attachment)
-		if err != nil {
-			reject(w, http.StatusBadRequest, err.Error())
-			return
-		}
-		if msg, err = b.buildMediaMessage(ctx, data, req.Attachment.Filename, req.Attachment.MimeType, text); err != nil {
+		var err error
+		if msg, err = b.buildMediaMessage(ctx, fileData, req.Attachment.Filename, req.Attachment.MimeType, text); err != nil {
 			writeJSON(w, http.StatusBadGateway, SendResponse{Success: false, Message: err.Error(), Status: "failed"})
 			return
 		}
@@ -392,6 +456,26 @@ func (b *Bridge) handleDownload(w http.ResponseWriter, r *http.Request) {
 		"filename": res.Filename, "path": res.AbsPath, "relative_path": res.RelPath,
 		"media_type": res.MediaType, "mime_type": res.MimeType, "size": res.Size,
 	})
+}
+
+// ---- events -----------------------------------------------------------------------
+
+// handleEvents lets the agent poll this bridge's outbox (the assistant bridge keeps its own database).
+func (b *Bridge) handleEvents(w http.ResponseWriter, r *http.Request) {
+	after, err := strconv.ParseInt(r.URL.Query().Get("after"), 10, 64)
+	if err != nil {
+		after = 0
+	}
+	limit, err := strconv.Atoi(r.URL.Query().Get("limit"))
+	if err != nil || limit <= 0 || limit > 200 {
+		limit = 100
+	}
+	evs, last, err := b.store.ListEvents(after, limit)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"success": false, "message": "events unavailable"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"success": true, "events": evs, "last_seq": last})
 }
 
 // ---- policy / groups / revoke ------------------------------------------------------

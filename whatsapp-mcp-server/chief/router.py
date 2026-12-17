@@ -1330,12 +1330,14 @@ class Router:
     def _require_pin(self, st: ConvState, res: Result, then: dict, title: str) -> None:
         svc = self.svc
         if not svc.settings.has_pin():
-            return res.replies.append(Reply(f"{title}\n🔐 הפעולה דורשת קוד PIN, ועדיין לא הוגדר. הגדר אותו מהמחשב:\n"
+            return res.replies.append(Reply(f"{title}\n🔐 הפעולה דורשת קוד PIN, ועדיין לא הוגדר. הגדירי אותו מהמחשב:\n"
                                             "`chief pin set`"))
         if st.elevated:
             return self._do_elevated(then, st, res)
         st.pending = {"action": "pin", "then": then, "expires": now_ts() + 300, "tries": 0}
-        res.replies.append(Reply(f"{title}\n🔐 שלחי את קוד ה-PIN שלך כדי לאשר (ההודעה תימחק מהצ'אט אם אפשר)."))
+        gone = ("(אחרי האישור מחקי את ההודעה עם הקוד מהצ'אט)" if svc.channel.name == "number"
+                else "(ההודעה תימחק מהצ'אט אם אפשר)")
+        res.replies.append(Reply(f"{title}\n🔐 שלחי את קוד ה-PIN שלך כדי לאשר {gone}."))
 
     def _check_pin(self, st: ConvState, pin: str, inb: Inbound, res: Result) -> None:
         svc = self.svc

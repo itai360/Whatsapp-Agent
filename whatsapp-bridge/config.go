@@ -29,9 +29,16 @@ type Config struct {
 	RuntimeDir     string // where the decrypted session lives while running (tmpfs recommended)
 	SnapshotEvery  time.Duration
 
-	AssistantChannel string // self_chat | external (alias: meta) | none
+	AssistantChannel string // self_chat | external (aliases: meta, number) | none
 	AgentPrefix      string // visible marker on agent messages (secondary loop guard)
 	DefaultPolicy    string // policy for chats with no explicit decision (hidden)
+
+	// BridgeRole "assistant" runs this bridge on the agent's OWN WhatsApp number: it talks only to the owner
+	// (OwnerPhone), so her phone shows the agent as a separate contact and notifies her. Nothing else is
+	// stored. On the main bridge, AssistantPhone names that number so its chat is never stored or analysed.
+	BridgeRole     string // main | assistant
+	OwnerPhone     string // assistant role: the only number this bridge reads from and sends to
+	AssistantPhone string // the agent's own number (main role: dropped; assistant role: the expected account)
 
 	AccountRole   string // test | production
 	ExpectedPhone string // if set, refuse to run with any other account
@@ -106,6 +113,9 @@ func LoadConfig() (*Config, error) {
 		ApprovedSendPerHour: atoiDefault("APPROVED_SEND_PER_HOUR", 20),
 		SnapshotEvery:       time.Duration(atoiDefault("SESSION_SNAPSHOT_SECONDS", 60)) * time.Second,
 		HistorySyncDays:     atoiDefault("HISTORY_SYNC_DAYS", 90),
+		BridgeRole:          getenv("BRIDGE_ROLE", RoleMain),
+		OwnerPhone:          digitsOnly(getenv("OWNER_PHONE", "")),
+		AssistantPhone:      digitsOnly(getenv("WA_ASSISTANT_PHONE", "")),
 	}
 	if c.HistorySyncDays < 0 || c.HistorySyncDays > 3650 {
 		return nil, fmt.Errorf("HISTORY_SYNC_DAYS must be between 0 and 3650 (got %d)", c.HistorySyncDays)
@@ -139,14 +149,40 @@ func LoadConfig() (*Config, error) {
 	}
 
 	switch c.AssistantChannel {
-	case "meta":
-		c.AssistantChannel = "external" // the agent talks to the owner through the official Cloud API
+	case "meta", "number":
+		// the agent talks to the owner elsewhere: the official Cloud API, or its own number (BRIDGE_ROLE=assistant)
+		c.AssistantChannel = "external"
 	case "self_chat", "external", "none":
 	default:
 		return nil, fmt.Errorf("ASSISTANT_CHANNEL must be self_chat, external or none (got %q)", c.AssistantChannel)
 	}
 	if !validPolicy(c.DefaultPolicy) || c.DefaultPolicy == PolicyReadSend {
 		return nil, fmt.Errorf("DEFAULT_CHAT_POLICY must be hidden, never_store or read_only (got %q)", c.DefaultPolicy)
+	}
+	switch c.BridgeRole {
+	case RoleMain:
+	case RoleAssistant:
+		if len(c.OwnerPhone) < 8 {
+			return nil, errors.New("BRIDGE_ROLE=assistant requires OWNER_PHONE (the owner's own number, digits) - the only number it talks to")
+		}
+		if c.AssistantPhone == "" {
+			return nil, errors.New("BRIDGE_ROLE=assistant requires WA_ASSISTANT_PHONE (the agent's own number) so no other account can be linked by mistake")
+		}
+		if c.AssistantPhone == c.OwnerPhone {
+			return nil, errors.New("WA_ASSISTANT_PHONE must be a different number from OWNER_PHONE")
+		}
+		// a dedicated number that only ever messages the owner: not the business account
+		c.ExpectedPhone = c.AssistantPhone
+		c.AccountRole = "test"
+		c.AssistantChannel = "external"
+		c.AgentPrefix = ""
+		c.PairPhone = digitsOnly(getenv("WA_ASSISTANT_PAIR_PHONE", ""))
+		if err := c.checkListen(); err != nil {
+			return nil, err
+		}
+		return c, nil
+	default:
+		return nil, fmt.Errorf("BRIDGE_ROLE must be main or assistant (got %q)", c.BridgeRole)
 	}
 	switch c.AccountRole {
 	case "test":
@@ -161,17 +197,32 @@ func LoadConfig() (*Config, error) {
 		return nil, fmt.Errorf("WA_ACCOUNT_ROLE must be test or production (got %q)", c.AccountRole)
 	}
 
-	host, _, err := net.SplitHostPort(c.ListenAddr)
-	if err != nil {
-		return nil, fmt.Errorf("invalid BRIDGE_LISTEN_ADDR %q: %w", c.ListenAddr, err)
-	}
-	if host == "" || host == "0.0.0.0" || host == "::" {
-		if getenv("BRIDGE_ALLOW_ALL_INTERFACES", "false") != "true" {
-			return nil, errors.New("BRIDGE_LISTEN_ADDR binds all interfaces. Use 127.0.0.1, or set BRIDGE_ALLOW_ALL_INTERFACES=true only inside an isolated docker network with no published port")
-		}
+	if err := c.checkListen(); err != nil {
+		return nil, err
 	}
 	return c, nil
 }
+
+const (
+	RoleMain      = "main"
+	RoleAssistant = "assistant"
+)
+
+func (c *Config) checkListen() error {
+	host, _, err := net.SplitHostPort(c.ListenAddr)
+	if err != nil {
+		return fmt.Errorf("invalid BRIDGE_LISTEN_ADDR %q: %w", c.ListenAddr, err)
+	}
+	if host == "" || host == "0.0.0.0" || host == "::" {
+		if getenv("BRIDGE_ALLOW_ALL_INTERFACES", "false") != "true" {
+			return errors.New("BRIDGE_LISTEN_ADDR binds all interfaces. Use 127.0.0.1, or set BRIDGE_ALLOW_ALL_INTERFACES=true only inside an isolated docker network with no published port")
+		}
+	}
+	return nil
+}
+
+// assistantRole: this bridge is the agent's own number.
+func (c *Config) assistantRole() bool { return c.BridgeRole == RoleAssistant }
 
 func digitsOnly(s string) string {
 	var b strings.Builder

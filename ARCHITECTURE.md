@@ -23,9 +23,20 @@ Three processes share one SQLite database (WAL mode) in a private volume:
 Two interfaces keep "where the data comes from" apart from "where the owner talks to the assistant":
 
 - `chief/providers/` - `WhatsAppDataProvider`: `bridge.py` (real, HTTP to the Go bridge) and `mock.py` (synthetic data, writes to `mock_outbox`, never touches the network). Reading always goes through the database; the provider is used for sends, media downloads, group members and kill/resume.
-- `chief/channels/` - `AssistantChannel`: `selfchat.py` (reads `assistant` events emitted by the bridge, sends with `kind=assistant`), `meta.py` (official Cloud API: webhook with signature check, owner-only, interactive lists/buttons, 24h window), `console.py` (terminal), `memory.py` (tests).
+- `chief/channels/` - `AssistantChannel`: `selfchat.py` (reads `assistant` events emitted by the bridge, sends with `kind=assistant`), `number.py` (the agent's own WhatsApp number through a second bridge in the assistant role, see below), `meta.py` (official Cloud API: webhook with signature check, owner-only, interactive lists/buttons, 24h window), `console.py` (terminal), `memory.py` (tests).
 
-The two are configured independently (`DATA_PROVIDER`, `ASSISTANT_CHANNEL`), so the dedicated-number setup is "bridge for data + Meta for the assistant".
+The two are configured independently (`DATA_PROVIDER`, `ASSISTANT_CHANNEL`), so the dedicated-number setup is "bridge for data + Meta for the assistant" or "bridge for data + a second bridge for the assistant".
+
+### The agent's own number (`ASSISTANT_CHANNEL=number`)
+
+In the self chat the agent's messages look like the owner's and WhatsApp does not notify her. With its own number the agent is a contact: a second bridge process (`BRIDGE_ROLE=assistant`, compose service `assistant-bridge`, profile `assistant`) is linked to that number. In this role the bridge:
+
+- stores and forwards only the private chat with `OWNER_PHONE`; groups, other people, history sync and the contact directory are dropped before anything is written;
+- accepts only `kind=assistant` sends, always to `OWNER_PHONE` (any other recipient, `approved` sends and media paths are refused), with no agent prefix;
+- keeps its own `STORE_DIR` (session, `messages.db`); the agent polls its `events` outbox over `GET /api/events` with a persisted cursor (the first start skips the backlog, nothing is replayed after a restart);
+- refuses to start without `OWNER_PHONE` and `WA_ASSISTANT_PHONE`, or when the two are the same number, and refuses to run when the linked account is the owner's own.
+
+Files the agent shows her from other chats are fetched from the main bridge (policy checked there) and sent inline; the assistant bridge never reads another chat. The main bridge drops the chat with `WA_ASSISTANT_PHONE`, and the agent marks it `never_store`, so the conversation with the agent never enters task extraction.
 
 ## Bridge (Go)
 
@@ -34,7 +45,7 @@ Files: `main.go` (connect, events, account checks), `ingest.go` (message pipelin
 Ingestion (`processMessage`):
 
 1. Normalize LID senders/chats to phone-number JIDs.
-2. If the chat is the owner's own chat and the assistant channel is the self chat → `assistant_messages` + an `assistant` event. Messages whose ID is in `outbound_messages` (sent by the bridge) or that start with the agent prefix are ignored, so the assistant never answers itself.
+2. If the chat is the owner's own chat and the assistant channel is the self chat (or, in the assistant role, the chat with `OWNER_PHONE`) → `assistant_messages` + an `assistant` event. Messages whose ID is in `outbound_messages` (sent by the bridge) or that start with the agent prefix are ignored, so the assistant never answers itself.
 3. Otherwise look up the chat policy. `hidden` / `never_store` / unknown (default hidden) → only chat metadata is kept (name, first seen) so the owner can decide; the message itself is never written. `read_only` / `read_send` → stored in `messages` with captions, quotes, mentions, media metadata, and a `message` event.
 4. Edits and "delete for everyone" update the stored row and emit events; history-sync messages are stored (per policy) but never trigger notifications.
 
@@ -99,7 +110,7 @@ Bridge-owned (created by both sides, compatible in either order): `chats`, `mess
 
 Agent-owned (`chief/migrations/002_agent.sql`): `kv`, `settings`, `audit_log`, `contacts_meta`, `search_fts`, `media_index`, `tasks`, `reminders`, `digest_runs`, `notifications`, `mutes`, `approvals`, `conv_state`, `menus`, `assistant_turns`, `processed_inbound`, `memory`, `llm_usage`, `llm_cache`, `jobs`, `mock_outbox`.
 
-Chief-of-staff tables (`004_chief_of_staff.sql`, `005_snd.sql`, `006_finance_leads.sql`): `task_history`, `chat_profile`, `projects`, `project_chats`, `plan_rounds`, `design_changes`, `decisions`, `finance_items`, `doc_meta`, `personal_items`, `shopping_list` (the owner's own, no chat), `meeting_notes` (the owner's own), `snd_links`, `leads`. A backup of the database file is written before any pending migration runs.
+Chief-of-staff tables (`004_chief_of_staff.sql`, `005_snd.sql`, `006_finance_leads.sql`, `007_gan_summary.sql`): `task_history`, `chat_profile`, `projects`, `project_chats`, `plan_rounds`, `design_changes`, `decisions`, `finance_items`, `doc_meta`, `personal_items`, `shopping_list` (the owner's own, no chat), `meeting_notes` (the owner's own), `snd_links`, `leads`. A backup of the database file is written before any pending migration runs.
 
 Derived data (FTS, tasks, media text, memory, notifications, and every chief-of-staff table except the owner's own `shopping_list` / `meeting_notes`) is keyed by `chat_jid`, read through `Permissions.vis()` and removed in `purge_chat` / `wipe_all`. Meeting-derived decisions and changes use the reserved key `owner:notes`, which is always visible to the owner.
 
@@ -109,4 +120,4 @@ All schedules are computed in the configured IANA zone (default `Asia/Jerusalem`
 
 ## Deployment
 
-`docker-compose.yml`: `bridge` and `agent` on an internal network, no published ports, read-only root filesystems, all capabilities dropped, `no-new-privileges`, non-root user 10001, secrets as files, the decrypted session on tmpfs. `mcp` (profile `mcp`) runs with `network_mode: none` and no secrets, started per client session with `docker compose run --rm -i --no-deps -T mcp`. The Meta webhook (port 8090) is not published by default.
+`docker-compose.yml`: `bridge` and `agent` on an internal network, no published ports, read-only root filesystems, all capabilities dropped, `no-new-privileges`, non-root user 10001, secrets as files, the decrypted session on tmpfs. `assistant-bridge` (profile `assistant`) is the same image in the assistant role with its own store directory and no `env_file`, so the main account's settings never reach it. `mcp` (profile `mcp`) runs with `network_mode: none` and no secrets, started per client session with `docker compose run --rm -i --no-deps -T mcp`. The Meta webhook (port 8090) is not published by default.

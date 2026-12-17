@@ -41,7 +41,7 @@ Short replies work everywhere, in the feminine or masculine: `1`, `כן`, `תמ�
 
 ```
  WhatsApp (linked device)                   Owner's phone
-        │ whatsmeow                              │ self chat / Cloud API
+        │ whatsmeow                              │ self chat / own number / Cloud API
  ┌──────▼──────────┐   events + policy    ┌──────▼────────────────────────────┐
  │  Go bridge      │◄────────────────────►│  Agent service (Python, "chief")  │
  │  - ingest by    │   bearer token API   │  router · digests · tasks · search│
@@ -122,6 +122,10 @@ Nothing is sent to an AI provider until you write `הפעל AI` and confirm with
 
 Without Docker: build the bridge (`cd whatsapp-bridge && go build -o whatsapp-bridge .`), export the variables from `.env.example` plus `BRIDGE_API_TOKEN_FILE`, `APPROVAL_SIGNING_KEY_FILE` and `SESSION_ENCRYPTION_KEY_FILE`, run `./whatsapp-bridge`, then `uv run chief serve` with the same `STORE_DIR`.
 
+### The agent's own number (a contact that notifies you)
+
+In the self chat the agent's messages look like yours and do not pop up. Give it its own number instead (a second SIM or eSIM with WhatsApp or WhatsApp Business): set `ASSISTANT_CHANNEL=number`, `COMPOSE_PROFILES=assistant`, `OWNER_PHONE` and `WA_ASSISTANT_PHONE` in `.env`, run `docker compose up -d --build`, and scan the QR from `docker compose logs -f assistant-bridge` with the agent's phone. A second bridge in the assistant role stores and answers only your chat and cannot send to anyone else; your own link is untouched. Step-by-step in Hebrew: [docs/GUIDE_HE.md](docs/GUIDE_HE.md).
+
 ### Dedicated number (official Cloud API)
 
 Set `ASSISTANT_CHANNEL=meta` and the `META_*` variables. The assistant then talks to you from a separate business number via the official API (interactive lists and buttons, 24-hour window handling, optional template). Meta must reach the webhook over public HTTPS, so this means exposing a service to the internet - put it behind a TLS reverse proxy or tunnel and publish port 8090 only deliberately. The data side still uses the bridge. Not tested against the live Meta API.
@@ -166,7 +170,7 @@ The agent service must be running for search indexing, media downloads and draft
 
 ## What was tested
 
-Automated (155 Python tests, Go tests), all against synthetic data and the mock provider:
+Automated (250 Python tests, Go tests), all against synthetic data and the mock provider:
 
 - approvals: HMAC known-answer shared with the Go bridge, single use, expiry, wrong-code lock, supersede on edit, policy re-check at send time, forged / tampered approvals rejected
 - privacy: a canary secret in a hidden chat never appears in replies, search, digests, MCP tool output or AI model context; hiding purges derived data; never-store deletes raw data; PIN-gated widening; retention
@@ -174,14 +178,16 @@ Automated (155 Python tests, Go tests), all against synthetic data and the mock 
 - conversation: menus bound to shown items, stale menus and stale buttons, late-delivered commands, chunking and `תמשיך`, interactive replies
 - extraction rules, Hebrew/English intents (55 phrasings), date parsing
 - Meta webhook signature, owner-only parsing, payload limits, 24h window; self-chat event cursor
+- the agent's own number: the assistant bridge stores only the owner's chat, sends only to the owner, refuses a misconfiguration; the channel's cursor never replays; the main bridge never stores the chat with the agent
+- the owner's automatic replies (away message, saved replies sent to many) never become promises; kindergarten groups produce only what to bring / do / pay / attend, summarised once
 - AI agent loop with a scripted model: the approval code never enters model context, document prompt injection cannot cause a send, budgets, refusal and API-error fallback
 - end-to-end: CLI init/backup/restore/panic, the MCP server over real stdio, Docker images built and the MCP container run over stdio with no network; Go-created and Python-created databases are schema-compatible in both directions
 
-**Not tested:** a real WhatsApp account (no number was linked), real delivery and notification behaviour of the self chat, the live Meta Cloud API, the real Claude API (the agent loop was tested with a scripted fake model), local Whisper and Tesseract OCR (not installed in the test environment), long-running operation.
+**Not tested:** a real WhatsApp account (no number was linked), real delivery and notification behaviour of the self chat and of the agent's own number, the live Meta Cloud API, the real Claude API (the agent loop was tested with a scripted fake model), local Whisper and Tesseract OCR (not installed in the test environment), long-running operation.
 
 ## Known limitations
 
-- WhatsApp usually does not push-notify you about messages in your own chat that come from a linked device, so digests in the self chat may arrive silently. The dedicated-number channel fixes that.
+- WhatsApp usually does not push-notify you about messages in your own chat that come from a linked device, so digests in the self chat may arrive silently. The agent's own number (or the Cloud API channel) fixes that.
 - Messages from before a chat was allowed are not available (they were never stored - by design).
 - Rule-based extraction is conservative and Hebrew-first; it will miss some requests and promises. AI answers improve recall but are opt-in.
 - One owner per installation.

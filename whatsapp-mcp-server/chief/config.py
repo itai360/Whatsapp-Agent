@@ -49,9 +49,13 @@ class Config:
     approval_key: str = ""  # base64, shared with the bridge; NOT given to the MCP server
     default_chat_policy: str = "hidden"  # must match the bridge's DEFAULT_CHAT_POLICY
 
-    assistant_channel: str = "self_chat"  # self_chat | meta | console | none
-    owner_phone: str = ""  # digits, for the dedicated (Meta) channel
+    assistant_channel: str = "self_chat"  # self_chat | number | meta | console | none
+    owner_phone: str = ""  # digits, for the dedicated channels (number / meta)
     agent_prefix: str = "🤖"
+    # ASSISTANT_CHANNEL=number: the agent's own WhatsApp number on a second bridge (BRIDGE_ROLE=assistant)
+    assistant_bridge_url: str = "http://127.0.0.1:8081"
+    assistant_bridge_token: str = ""
+    assistant_phone: str = ""  # digits of the agent's own number - its chat is never analysed
 
     meta_token: str = ""
     meta_phone_number_id: str = ""
@@ -105,6 +109,9 @@ def load_config(**overrides) -> Config:
         assistant_channel=_env("ASSISTANT_CHANNEL", "self_chat"),
         owner_phone="".join(ch for ch in _env("OWNER_PHONE") if ch.isdigit()),
         agent_prefix=_env("AGENT_PREFIX", "🤖"),
+        assistant_bridge_url=_env("ASSISTANT_BRIDGE_URL", "http://127.0.0.1:8081").rstrip("/"),
+        assistant_bridge_token=_secret("ASSISTANT_BRIDGE_TOKEN") or _secret("BRIDGE_API_TOKEN"),
+        assistant_phone="".join(ch for ch in _env("WA_ASSISTANT_PHONE") if ch.isdigit()),
         meta_token=_secret("META_ACCESS_TOKEN"),
         meta_phone_number_id=_env("META_PHONE_NUMBER_ID"),
         meta_app_secret=_secret("META_APP_SECRET"),

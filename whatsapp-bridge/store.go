@@ -432,6 +432,43 @@ func (store *MessageStore) AddEvent(kind, chatJID, refID string, ts time.Time, p
 	return err
 }
 
+type EventRow struct {
+	Seq     int64           `json:"seq"`
+	Kind    string          `json:"kind"`
+	ChatJID string          `json:"chat_jid"`
+	RefID   string          `json:"ref_id"`
+	TS      int64           `json:"ts"`
+	Payload json.RawMessage `json:"payload"`
+}
+
+// ListEvents returns events after a sequence number, and the newest sequence number.
+func (store *MessageStore) ListEvents(after int64, limit int) ([]EventRow, int64, error) {
+	var last int64
+	if err := store.db.QueryRow(`SELECT COALESCE(MAX(seq), 0) FROM events`).Scan(&last); err != nil {
+		return nil, 0, err
+	}
+	rows, err := store.db.Query(`SELECT seq, kind, COALESCE(chat_jid,''), COALESCE(ref_id,''), COALESCE(ts,0),
+		COALESCE(payload,'{}') FROM events WHERE seq > ? ORDER BY seq LIMIT ?`, after, limit)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	out := []EventRow{}
+	for rows.Next() {
+		var e EventRow
+		var payload string
+		if err := rows.Scan(&e.Seq, &e.Kind, &e.ChatJID, &e.RefID, &e.TS, &payload); err != nil {
+			return nil, 0, err
+		}
+		if !json.Valid([]byte(payload)) {
+			payload = "{}"
+		}
+		e.Payload = json.RawMessage(payload)
+		out = append(out, e)
+	}
+	return out, last, rows.Err()
+}
+
 func (store *MessageStore) PruneEvents(olderThan time.Duration) {
 	_, _ = store.db.Exec(`DELETE FROM events WHERE created_at < ?`, time.Now().Add(-olderThan).Unix())
 }

@@ -53,6 +53,7 @@ No upstream PR was merged verbatim; fixes were re-implemented against the curren
 - Ogg/Opus parsing: fixed OpusHead offsets and a slice-bounds panic on malformed files.
 - Versioned migrations instead of one-shot `CREATE TABLE`.
 - Docker healthcheck subcommand.
+- Bridge roles: `BRIDGE_ROLE=assistant` runs a second, owner-only bridge for the agent's own number (stores and sends only the owner's chat, `GET /api/events` outbox for the agent); the main bridge ignores the chat with that number.
 
 ## What was added
 
@@ -61,7 +62,7 @@ No upstream PR was merged verbatim; fixes were re-implemented against the curren
 - The `chief` agent service: router, menus, digests, scheduler, extraction, tasks, reminders, notifications, search (FTS5), memory, media/document processing, approvals, audit, kill switch, optional AI agent with budgets.
 - Official Meta Cloud API channel for a dedicated assistant number.
 - MCP tools: `allowed_chats`, `activity`, `catch_up`, `search`, `group_members`, `documents`, `get_media`, `get_unanswered_messages`, `get_pending_commitments`, `get_upcoming_deadlines`, `get_daily_digest`, `get_weekly_digest`, `get_client_context`, `get_conversation_summary`, `draft_reply`, `request_send_approval`, `list_tasks`, `update_task_status`, `create_reminder`, `update_reminder`, `get_assistant_settings`.
-- Tests (Go and 155 Python tests), synthetic Hebrew dataset, Docker images and compose, documentation.
+- Tests (Go and 250 Python tests), synthetic Hebrew dataset, Docker images and compose, documentation.
 
 ## What was removed
 

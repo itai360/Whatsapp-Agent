@@ -45,6 +45,38 @@ services:
     networks: [chief]
     stop_grace_period: 30s   # lets the bridge snapshot the encrypted session on shutdown
 
+  assistant-bridge:
+    # Optional (ASSISTANT_CHANNEL=number): the agent's OWN WhatsApp number - a second SIM / eSIM, not yours.
+    # Its messages then reach you like a contact's, with notifications. It reads and sends ONLY to OWNER_PHONE
+    # (enforced in the bridge), keeps a separate session and database, and never sees your other chats.
+    # Enable with COMPOSE_PROFILES=assistant in .env, then: docker compose logs -f assistant-bridge -> scan the
+    # QR with the AGENT's phone (WhatsApp > Linked devices).
+    <<: *hardening
+    image: whatsapp-chief-bridge
+    profiles: ["assistant"]
+    # no env_file on purpose: the main account's settings (WA_EXPECTED_PHONE, production ack...) stay out
+    environment:
+      BRIDGE_ROLE: assistant
+      OWNER_PHONE: ${OWNER_PHONE:-}
+      WA_ASSISTANT_PHONE: ${WA_ASSISTANT_PHONE:-}
+      WA_ASSISTANT_PAIR_PHONE: ${WA_ASSISTANT_PAIR_PHONE:-}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      STORE_DIR: /data/assistant-store
+      BRIDGE_LISTEN_ADDR: 0.0.0.0:8080
+      BRIDGE_ALLOW_ALL_INTERFACES: "true"   # internal compose network only, no published port
+      SESSION_RUNTIME_DIR: /run/wa
+      BRIDGE_API_TOKEN_FILE: /run/secrets/bridge_api_token
+      APPROVAL_SIGNING_KEY_FILE: /run/secrets/approval_signing_key
+      SESSION_ENCRYPTION_KEY_FILE: /run/secrets/session_encryption_key
+    secrets: [bridge_api_token, approval_signing_key, session_encryption_key]
+    volumes:
+      - chief-data:/data
+    tmpfs:
+      - /run/wa:mode=0700,uid=10001,gid=10001
+      - /tmp:mode=1777,size=64m
+    networks: [chief]
+    stop_grace_period: 30s
+
   agent:
     <<: *hardening
     build: ./whatsapp-mcp-server
@@ -58,6 +90,7 @@ services:
       BRIDGE_API_TOKEN_FILE: /run/secrets/bridge_api_token
       APPROVAL_SIGNING_KEY_FILE: /run/secrets/approval_signing_key
       META_WEBHOOK_LISTEN: 0.0.0.0:8090    # only used with ASSISTANT_CHANNEL=meta (see the "meta" note below)
+      ASSISTANT_BRIDGE_URL: http://assistant-bridge:8080   # only used with ASSISTANT_CHANNEL=number
     secrets: [bridge_api_token, approval_signing_key]
     volumes:
       - chief-data:/data

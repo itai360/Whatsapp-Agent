@@ -1,6 +1,7 @@
 """Assistant channels: how the owner talks to the agent.
 
-self_chat - the owner's own "Message Yourself" chat via the bridge
+self_chat - the owner's own "Message Yourself" chat via the bridge (no notifications on her phone)
+number    - the agent's own WhatsApp number on a second bridge: a separate contact that notifies her
 meta      - a dedicated business number via the official WhatsApp Cloud API
 console   - local terminal (development / setup)
 memory    - in-process, for tests
@@ -15,6 +16,10 @@ def make_channel(cfg, db, provider):
         from .selfchat import SelfChatChannel
 
         return SelfChatChannel(db, provider)
+    if kind == "number":
+        from .number import NumberChannel
+
+        return NumberChannel(cfg, db, provider)
     if kind == "meta":
         from .meta import MetaChannel
 

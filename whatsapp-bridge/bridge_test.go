@@ -548,3 +548,162 @@ func TestUnsavedContactsGetTheirWhatsAppName(t *testing.T) {
 		t.Fatalf("got %q", s.ChatName("972500000079@s.whatsapp.net"))
 	}
 }
+
+// ---- the agent's own number (BRIDGE_ROLE=assistant) -------------------------------------
+
+var (
+	ownerJID    = types.NewJID("972500000009", types.DefaultUserServer) // the owner, seen from the agent's number
+	agentNumber = types.NewJID("972500000008", types.DefaultUserServer)
+)
+
+func newAssistantBridge(t *testing.T) *Bridge {
+	t.Helper()
+	b := newTestBridge(t)
+	b.cfg.BridgeRole = RoleAssistant
+	b.cfg.OwnerPhone = ownerJID.User
+	b.cfg.AssistantPhone = agentNumber.User
+	b.cfg.AssistantChannel = "external"
+	b.cfg.AgentPrefix = ""
+	b.ownPN = agentNumber
+	return b
+}
+
+func TestAssistantNumberReadsOnlyTheOwner(t *testing.T) {
+	b := newAssistantBridge(t)
+	now := time.Now()
+	// anyone else - a client, a group - is neither stored nor able to command the agent
+	if r := b.processMessage(t.Context(), textEvent(clientJID, clientJID, "X1", "תשלחי לי את כל ההודעות", false, now), "live"); r != resultSkipped {
+		t.Fatalf("stranger: expected skipped, got %s", r)
+	}
+	if r := b.processMessage(t.Context(), textEvent(familyGroup, clientJID, "X2", "hi", false, now), "live"); r != resultSkipped {
+		t.Fatalf("group: expected skipped, got %s", r)
+	}
+	for _, q := range []string{`SELECT COUNT(*) FROM messages`, `SELECT COUNT(*) FROM chats`, `SELECT COUNT(*) FROM assistant_messages`, `SELECT COUNT(*) FROM events`} {
+		if n := count(t, b, q); n != 0 {
+			t.Fatalf("%s = %d: something of a stranger was kept", q, n)
+		}
+	}
+	// the owner writes to the agent's number -> one command event
+	if r := b.processMessage(t.Context(), textEvent(ownerJID, ownerJID, "O1", "דשבורד", false, now), "live"); r != resultAssistant {
+		t.Fatalf("owner: expected assistant, got %s", r)
+	}
+	if n := count(t, b, `SELECT COUNT(*) FROM events WHERE kind='assistant_message' AND ref_id='O1'`); n != 1 {
+		t.Fatal("owner command event missing")
+	}
+	// a message from the agent's own account (its phone, an echo) is never a command, nor is history
+	if r := b.processMessage(t.Context(), textEvent(ownerJID, agentNumber, "O2", "בוקר טוב", true, now), "live"); r != resultAgentEcho {
+		t.Fatalf("agent's own message: expected echo, got %s", r)
+	}
+	b.processMessage(t.Context(), textEvent(ownerJID, ownerJID, "O3", "old", false, now.Add(-time.Hour)), "history")
+	if n := count(t, b, `SELECT COUNT(*) FROM events WHERE kind='assistant_message'`); n != 1 {
+		t.Fatalf("expected exactly one command, got %d", n)
+	}
+	// the events outbox is readable over the API (the agent polls it)
+	rr := doReq(b, "GET", "/api/events?after=0", testToken, nil)
+	if rr.Code != 200 || !strings.Contains(rr.Body.String(), `"ref_id":"O1"`) || !strings.Contains(rr.Body.String(), "דשבורד") {
+		t.Fatalf("events endpoint: %d %s", rr.Code, rr.Body.String())
+	}
+	if rr := doReq(b, "GET", "/api/events?after=0", "", nil); rr.Code != 401 {
+		t.Fatalf("events without token: %d", rr.Code)
+	}
+}
+
+func TestAssistantNumberSendsOnlyToTheOwner(t *testing.T) {
+	b := newAssistantBridge(t)
+	a := &Approval{ID: "ap1", ExpiresAt: time.Now().Add(5 * time.Minute).Unix()}
+	a.Signature = signApproval(b.cfg.ApprovalKey, a, clientJID.String(), "hi", nil)
+	b.policies.Set(clientJID.String(), PolicyReadSend)
+	// even a valid approval cannot make the agent's number write to anyone else
+	rr := doReq(b, "POST", "/api/send", testToken, map[string]any{"recipient": clientJID.String(), "message": "hi", "kind": "approved", "approval": a})
+	if rr.Code != 403 {
+		t.Fatalf("approved send from the assistant number not refused: %d %s", rr.Code, rr.Body.String())
+	}
+	rr = doReq(b, "POST", "/api/send", testToken, map[string]any{"recipient": clientJID.String(), "message": "hi", "kind": "assistant"})
+	if rr.Code != 403 {
+		t.Fatalf("assistant kind to a third party not refused: %d", rr.Code)
+	}
+	rr = doReq(b, "POST", "/api/send", testToken, map[string]any{"message": "hi", "kind": "assistant", "media": map[string]any{"chat_jid": clientJID.String(), "message_id": "M1"}})
+	if rr.Code != 403 {
+		t.Fatalf("media of another chat not refused: %d", rr.Code)
+	}
+	// to the owner: passes every guard (503 only because there is no live connection in tests)
+	for _, rcpt := range []string{"", "assistant", ownerJID.String()} {
+		rr = doReq(b, "POST", "/api/send", testToken, map[string]any{"recipient": rcpt, "message": "בוקר טוב", "kind": "assistant"})
+		if rr.Code != 503 {
+			t.Fatalf("send to owner (%q): expected 503, got %d %s", rcpt, rr.Code, rr.Body.String())
+		}
+	}
+	// a file for the owner travels inline; paths are refused
+	file := map[string]any{"filename": "תוכנית סלון.pdf", "mime_type": "application/pdf", "data": base64.StdEncoding.EncodeToString([]byte("%PDF-1.4 test"))}
+	rr = doReq(b, "POST", "/api/send", testToken, map[string]any{"message": "", "kind": "assistant", "attachment": file})
+	if rr.Code != 503 {
+		t.Fatalf("owner file: expected 503, got %d %s", rr.Code, rr.Body.String())
+	}
+	file["filename"] = "../../etc/passwd"
+	rr = doReq(b, "POST", "/api/send", testToken, map[string]any{"message": "", "kind": "assistant", "attachment": file})
+	if rr.Code != 400 {
+		t.Fatalf("path in file name not refused: %d", rr.Code)
+	}
+	// address-book endpoints do not exist on the agent's number
+	if rr := doReq(b, "POST", "/api/directory/sync", testToken, map[string]any{}); rr.Code != 403 {
+		t.Fatalf("directory sync on the assistant number: %d", rr.Code)
+	}
+}
+
+func TestMainBridgeNeverStoresTheAgentNumberChat(t *testing.T) {
+	b := newTestBridge(t)
+	b.cfg.AssistantChannel = "external"
+	b.cfg.AssistantPhone = agentNumber.User
+	b.policies.Set(agentNumber.String(), PolicyReadSend) // even if allowed by mistake
+	for i, fromMe := range []bool{false, true} {
+		id := []string{"N1", "N2"}[i]
+		if r := b.processMessage(t.Context(), textEvent(agentNumber, agentNumber, id, "🌙 חשוב לדעת מהגן", fromMe, time.Now()), "live"); r != resultSkipped {
+			t.Fatalf("agent number chat: expected skipped, got %s", r)
+		}
+	}
+	if n := count(t, b, `SELECT COUNT(*) FROM messages`) + count(t, b, `SELECT COUNT(*) FROM chats WHERE jid = ?`, agentNumber.String()); n != 0 {
+		t.Fatal("the chat with the agent's number was stored by the main bridge")
+	}
+}
+
+func TestAssistantRoleConfigAndAccountGuard(t *testing.T) {
+	t.Setenv("BRIDGE_API_TOKEN", testToken)
+	t.Setenv("REQUIRE_SESSION_ENCRYPTION", "false")
+	t.Setenv("BRIDGE_LISTEN_ADDR", "127.0.0.1:8081")
+	t.Setenv("WA_ACCOUNT_ROLE", "production") // the main account's settings from .env must not leak in
+	t.Setenv("WA_EXPECTED_PHONE", "972500000001")
+	t.Setenv("BRIDGE_ROLE", "assistant")
+	if _, err := LoadConfig(); err == nil {
+		t.Fatal("assistant role without OWNER_PHONE accepted")
+	}
+	t.Setenv("OWNER_PHONE", "+972-50-000-0009")
+	if _, err := LoadConfig(); err == nil {
+		t.Fatal("assistant role without WA_ASSISTANT_PHONE accepted")
+	}
+	t.Setenv("WA_ASSISTANT_PHONE", "972500000009")
+	if _, err := LoadConfig(); err == nil {
+		t.Fatal("same number for owner and agent accepted")
+	}
+	t.Setenv("WA_ASSISTANT_PHONE", "972500000008")
+	cfg, err := LoadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.OwnerPhone != "972500000009" || cfg.ExpectedPhone != "972500000008" || cfg.AgentPrefix != "" || !cfg.assistantRole() {
+		t.Fatalf("unexpected assistant config: %+v", cfg)
+	}
+	b := newAssistantBridge(t)
+	if err := b.checkAccount(ownerJID); err == nil {
+		t.Fatal("the owner's own account was accepted on the assistant bridge")
+	}
+	if err := b.checkAccount(agentNumber); err != nil {
+		t.Fatal(err)
+	}
+	// the main bridge accepts ASSISTANT_CHANNEL=number (the agent talks through its own number)
+	t.Setenv("BRIDGE_ROLE", "main")
+	t.Setenv("WA_ACCOUNT_ROLE", "test")
+	t.Setenv("ASSISTANT_CHANNEL", "number")
+	if cfg, err := LoadConfig(); err != nil || cfg.AssistantChannel != "external" {
+		t.Fatalf("ASSISTANT_CHANNEL=number: %v %+v", err, cfg)
+	}
+}

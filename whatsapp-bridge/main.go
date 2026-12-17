@@ -42,6 +42,9 @@ func (b *Bridge) handleEvent(evt interface{}) {
 		b.store.SetKV("last_connected_at", fmt.Sprint(time.Now().Unix()))
 		_ = b.store.AddEvent("connection", "", "", time.Now(), map[string]any{"state": "connected"})
 		b.log.Infof("Connected to WhatsApp")
+		if b.cfg.assistantRole() {
+			return // the agent's number keeps no address book
+		}
 		go func() {
 			// let the initial app-state sync populate contacts first
 			time.Sleep(20 * time.Second)
@@ -96,6 +99,9 @@ func (b *Bridge) handleEvent(evt interface{}) {
 // checkAccount refuses accounts other than the configured one.
 func (b *Bridge) checkAccount(id types.JID) error {
 	own := id.User
+	if b.cfg.assistantRole() && own == b.cfg.OwnerPhone {
+		return fmt.Errorf("the assistant bridge was linked to the owner's own number +%s - it must be the agent's separate number (WA_ASSISTANT_PHONE). Logging out and deleting the session (safety guard)", own)
+	}
 	if b.cfg.ExpectedPhone != "" && own != b.cfg.ExpectedPhone {
 		return fmt.Errorf("linked account +%s does not match WA_EXPECTED_PHONE=+%s - logging out and deleting the session (safety guard)", own, b.cfg.ExpectedPhone)
 	}
@@ -119,7 +125,11 @@ func (b *Bridge) connect() error {
 		return fmt.Errorf("failed to connect: %w", err)
 	}
 	fmt.Println("\n⚠️  This bridge uses the unofficial WhatsApp Web protocol (whatsmeow).")
-	fmt.Println("   Link a TEST number first. Linking a production business number can get it restricted.")
+	if b.cfg.assistantRole() {
+		fmt.Printf("   ASSISTANT number: scan with the phone of +%s (the agent's own number), NOT with your own phone.\n", b.cfg.AssistantPhone)
+	} else {
+		fmt.Println("   Link a TEST number first. Linking a production business number can get it restricted.")
+	}
 	if b.cfg.PairPhone != "" {
 		code, err := client.PairPhone(context.Background(), b.cfg.PairPhone, true, whatsmeow.PairClientChrome, "Chrome (Linux)")
 		if err != nil {
