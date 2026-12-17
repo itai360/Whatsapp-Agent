@@ -124,7 +124,7 @@ Without Docker: build the bridge (`cd whatsapp-bridge && go build -o whatsapp-br
 
 ### The agent's own number (a contact that notifies you)
 
-In the self chat the agent's messages look like yours and do not pop up. Give it its own number instead (a second SIM or eSIM with WhatsApp or WhatsApp Business): set `ASSISTANT_CHANNEL=number`, `COMPOSE_PROFILES=assistant`, `OWNER_PHONE` and `WA_ASSISTANT_PHONE` in `.env`, run `docker compose up -d --build`, and scan the QR from `docker compose logs -f assistant-bridge` with the agent's phone. A second bridge in the assistant role stores and answers only your chat and cannot send to anyone else; your own link is untouched. Step-by-step in Hebrew: [docs/GUIDE_HE.md](docs/GUIDE_HE.md).
+In the self chat the agent's messages look like yours and do not pop up. Give it its own number instead (a second SIM or eSIM with WhatsApp or WhatsApp Business): run `sh scripts/agent-number.sh` (it asks for both numbers, sets `ASSISTANT_CHANNEL=number`, `COMPOSE_PROFILES=assistant`, `OWNER_PHONE` and `WA_ASSISTANT_PHONE` in `.env`, restarts and shows the QR) and scan the QR with the agent's phone. A second bridge in the assistant role stores and answers only your chat and cannot send to anyone else; your own link is untouched. Step-by-step in Hebrew: [docs/GUIDE_HE.md](docs/GUIDE_HE.md).
 
 ### Dedicated number (official Cloud API)
 
