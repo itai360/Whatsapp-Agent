@@ -16,6 +16,7 @@ Built on [lharries/whatsapp-mcp](https://github.com/lharries/whatsapp-mcp) (MIT)
 
 | Area | In WhatsApp |
 |---|---|
+| Plain answers | `היי` (a short hello and the top 3 things), `מה יש לי היום?` / `מחר` (one day: meetings, due, overdue, reminders, home), `מה עם דניאל?` (what is open with that person, next meeting, last messages), free questions answered with the messages themselves; `עזרה` is a short list, `כל הפקודות` the full one |
 | Control center | `דשבורד` / `תפריט` / `מה המצב?` - live counts (urgent, active projects and projects at risk, open tasks, waiting both ways, open plan changes, meetings this week, money items, personal) and the 12 screens: urgent, projects, tasks, who waits for me, who I wait for, plan changes, meetings and deadlines, quotes and payments, documents and search, personal life, weekly report, settings |
 | Projects and design (`פרויקטים`) | Projects detected from group / client names and confirmed by you; status card with blockers, risks and next action; plan change requests with contradictions, changes after final approval and revision rounds; decisions and chosen models; AutoCAD work list; a risk-of-delay alert when a task in an active project is blocked |
 | Meetings and documents | Evening-before prep page for project meetings; `סיכום פגישה` (typed or a voice note) split into decisions, changes, tasks and open questions, applied only after you confirm; documents classified (quote, contract, plan set and version...) with the latest version; `מה ידוע על...` over decisions, changes, money, meeting notes and documents |
@@ -170,7 +171,7 @@ The agent service must be running for search indexing, media downloads and draft
 
 ## What was tested
 
-Automated (256 Python tests, Go tests), all against synthetic data and the mock provider:
+Automated (264 Python tests, Go tests), all against synthetic data and the mock provider:
 
 - approvals: HMAC known-answer shared with the Go bridge, single use, expiry, wrong-code lock, supersede on edit, policy re-check at send time, forged / tampered approvals rejected
 - privacy: a canary secret in a hidden chat never appears in replies, search, digests, MCP tool output or AI model context; hiding purges derived data; never-store deletes raw data; PIN-gated widening; retention

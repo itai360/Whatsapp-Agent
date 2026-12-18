@@ -60,7 +60,7 @@ def test_ai_off_by_default_nothing_sent_to_model(make_svc):
     h.svc.tick()
     h.say("מה נועה אמרה על הלוגו?")
     assert h.llm.calls == []
-    assert "ללא AI" in h.all_text()
+    assert "בלי AI" in h.all_text()
 
 
 def test_canary_never_in_mcp_tools(h):

@@ -78,8 +78,18 @@ def rule(name: str, pattern: str):
 
 
 # --- exact control words first ----------------------------------------------------
-rule("menu", r"^(?:דשבורד|דאשבורד|תפריט|תפריט ראשי|מה המצב|מה המצב שלי|מה קורה|תמונת מצב|/ai|ai|מרכז שליטה|בית|home|menu|dashboard|/start|start|היי|הי|שלום|hi|hello)$")
-rule("help", r"^(?:עזרה|help|/help|\?|מה אתה יודע לעשות|פקודות|commands)$")
+# a greeting gets a greeting and the few things that matter now - not the whole control center
+rule("greet", r"^(?:היי+|הי|שלום|hi|hello|hey|אהלן|הלו|בוקר טוב|בוקר אור|צהריים טובים|ערב טוב|לילה טוב|מה קורה|מה נשמע|"
+     r"מה העניינים|מה איתך|מה שלומך)(?:\s+(?:לך|סוכן|סוכנת|עוזר|עוזרת))?(?:\s*[^\w\s\u0590-\u05FF]+)?$")
+rule("menu", r"^(?:דשבורד|דאשבורד|תפריט|תפריט ראשי|מה המצב|מה המצב שלי|תמונת מצב|/ai|ai|מרכז שליטה|בית|home|menu|dashboard|/start|start)$")
+rule("help", r"^(?:עזרה|help|/help|\?|מה אתה יודע לעשות|מה את יודעת לעשות|איך משתמשים|איך זה עובד)$")
+rule("help_full", r"^(?:כל הפקודות|עזרה מלאה|רשימת (?:ה)?פקודות|פקודות|commands)$")
+# "מה יש לי היום?" / "מה הלו"ז מחר" / "מה צריך לעשות היום" - one day, not a search for the word "יום"
+rule("today", r"^(?:מה\s+)?(?:יש\s+(?:לי\s+)?(?:לעשות\s+)?|עומד\s+(?:לי\s+)?|מחכה\s+לי\s+|צריך\s+(?:לעשות\s+)?|"
+     r"אני\s+צריכה\s+(?:לעשות\s+)?|(?:על\s+|ב)?ה?לו[\"״']?ז\s+(?:שלי\s+)?(?:של\s+)?|ה?תוכנית\s+(?:שלי\s+)?(?:של\s+)?|"
+     r"בתוכנית\s+)(?:ל|ב)?(היום|מחר|מחרתיים)$")
+# "מה עם דניאל?" / "מה חדש אצל נועה" - that person (or project), not a word search
+rule("about", r"^מה\s+(?:חדש\s+|קורה\s+|המצב\s+|נשמע\s+|הסטטוס\s+|העניינים\s+)?(?:עם|אצל|מול)\s+(.+)$")
 rule("kill", r"^(?:עצור הכל|עצור הכול|מצב חירום|חירום|stop all|kill|panic|/panic)$")
 rule("cancel", r"^(?:בטל|ביטול|cancel|לא לשלוח|אל תשלח|תבטל)$")
 rule("more", r"^(?:עוד|הצג עוד|תראה עוד|more|next|הבא|הבאים)$")
@@ -307,6 +317,10 @@ def parse(text: str, agent_prefix: str = "") -> Intent:
         elif name == "decisions":
             args["arg"] = _strip_punct(groups[0] or "")
             args["q"] = _strip_punct(groups[1] or "")
+        elif name == "today":
+            args["day"] = groups[0]
+        elif name == "about":
+            args["arg"] = _strip_punct(groups[0])
         elif name == "snd_connect":
             args["email"] = (groups[0] or "").strip().lower() if groups else ""
         elif name in ("perm_read_send", "perm_read", "perm_hide", "perm_never"):

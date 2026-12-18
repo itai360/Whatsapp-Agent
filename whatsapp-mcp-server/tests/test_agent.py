@@ -83,7 +83,7 @@ def test_daily_budget_blocks_calls(make_svc, monkeypatch):
 
 def test_usage_is_recorded(make_svc):
     h = ai(make_svc, [resp("שלום", usage={"input_tokens": 2000, "output_tokens": 100})])
-    h.say("מה שלומך?")
+    h.say("מה נועה ביקשה השבוע?")
     cost = h.svc.db.scalar("SELECT SUM(cost_usd) FROM llm_usage")
     assert abs(cost - (2000 * 4 + 100 * 20) / 1e6) < 1e-9
 

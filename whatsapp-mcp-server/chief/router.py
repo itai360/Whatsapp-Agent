@@ -18,7 +18,7 @@ import re
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Callable
 
-from . import business_views, digest, meeting_views, personal_views, views
+from . import answer_views, business_views, digest, meeting_views, personal_views, views
 from .channels.base import Inbound
 from .conversation import ConvState, MenuItem
 from .dates import parse_deadline, parse_when
@@ -40,7 +40,7 @@ PAGE = views.PAGE
 CHUNK = 3500
 ELEVATION_SECONDS = 15 * 60
 # phase 4+ screens live in their own modules; each lists the intents, menu actions and views it handles
-EXTENSIONS = (meeting_views, business_views, personal_views)
+EXTENSIONS = (answer_views, meeting_views, business_views, personal_views)
 
 STATE_CHANGING = {
     "approve", "task_done", "task_dismiss", "task_status", "perm_read", "perm_read_send", "perm_hide", "perm_never",
@@ -144,30 +144,30 @@ class Router:
 
         # ---- pending free-text answers (draft text, reminder text, ...) ----------------------
         pend = st.pending_action()
-        if pend.get("action") in FREE_TEXT_WAITS and n not in ("ask", "cancel"):
+        act = pend.get("action")
+        said = it.text or inb.text or ""
+        if act == "remind_when" and n != "cancel":
+            # "מחר ב-10" / "בעוד שעה" answer "מתי להזכיר?" even though on their own they read as other commands
+            w = parse_when(said, local_now(svc.tz))
+            if w:
+                st.pending = {}
+                return self._add_reminder(pend["text"], int(w.dt.timestamp()), res, task_id=pend.get("task_id"))
+        if act in ("draft_text", "edit_text") and n in ("ask", "yes", "no"):
+            st.pending = {}
+            if act == "draft_text":
+                return self._make_draft(pend["jid"], said, pend.get("name", ""), res, task_id=pend.get("task_id"))
+            return self._edit_draft(said, res)
+        if act in FREE_TEXT_WAITS and n != "cancel":
             # she moved on to another command: a later question must not become the draft / reminder text
             st.pending, pend = {}, {}
-        if pend and n == "ask":
-            if pend.get("action") == "draft_text":
-                st.pending = {}
-                self._make_draft(pend["jid"], it.text, pend.get("name", ""), res, task_id=pend.get("task_id"))
-                return
-            if pend.get("action") == "edit_text":
-                st.pending = {}
-                self._edit_draft(it.text, res)
-                return
-            if pend.get("action") == "remind_when":
-                w = parse_when(it.text, local_now(svc.tz))
-                if w:
-                    st.pending = {}
-                    self._add_reminder(pend["text"], int(w.dt.timestamp()), res, task_id=pend.get("task_id"))
-                    return
 
         if n == "menu":
             st.menu_stack = []
             return self.show(st, {"view": "dashboard"}, res)
         if n == "help":
             return self.show(st, {"view": "help"}, res)
+        if n == "help_full":
+            return self.show(st, {"view": "help_full"}, res)
         if n == "kill":
             return self._kill(st, res)
         if n == "approve":
@@ -381,6 +381,8 @@ class Router:
             return Reply(text, items, spec, kind="dashboard")
         if v == "help":
             return Reply(views.help_text(), view=spec)
+        if v == "help_full":
+            return Reply(views.help_full_text(), view=spec)
         if v == "digest":
             text, items = digest.daily(svc)
             return Reply(text, items, spec, kind="digest")
@@ -1166,7 +1168,7 @@ class Router:
             rest = arg.replace(w.text, " ")
         rest = re.sub(r"\b(?:ב-?|בשעה)\s*\d{1,2}(?::\d{2})?\b", " ", rest)
         rest = re.sub(r"\s+", " ", rest).strip(" ,.-")
-        rest = re.sub(r"^(?:ל|על|ש)\s*", "", rest) if len(rest) > 2 else rest
+        rest = re.sub(r"^(?:על|ש|ל)\s+", "", rest)  # only a loose word: "להתקשר" stays "להתקשר" - her words
         if st.focus_type == "task" and st.focus_id and (not rest or len(rest) < 3):
             t = svc.tasks.get(int(st.focus_id))
             if t:
@@ -1183,7 +1185,7 @@ class Router:
 
     def _add_reminder(self, text: str, at: int, res: Result, task_id: int | None = None) -> None:
         self.svc.reminders.add(text, at, task_id=task_id)
-        res.replies.append(Reply(f"⏰ תזכורת נקבעה ל{fmt_when(at, self.svc.tz)}: {short(text, 80)}"))
+        res.replies.append(Reply(f"⏰ אזכיר לך {fmt_when(at, self.svc.tz)}: {short(text, 80)}"))
 
     def _explicit_due(self, text: str):
         if re.search(r"(מחר|היום|מחרתיים|יום (?:ראשון|שני|שלישי|רביעי|חמישי|שישי)|בשבוע הבא|\d{1,2}/\d{1,2})", text):
@@ -1492,7 +1494,8 @@ class Router:
         r = svc.agent.ask(q, extra_context=extra)
         if r.used_ai:
             return self._agent_reply(r, st, res)
-        res.replies.append(self._offline_answer(q))
+        text, items = answer_views.offline_answer(svc, q)
+        res.replies.append(Reply(text, items))
 
     def _agent_reply(self, r, st: ConvState, res: Result) -> None:
         svc = self.svc
@@ -1504,31 +1507,6 @@ class Router:
                 res.replies.append(Reply(views.draft_card(d, code), kind="draft"))
         for m in r.media:
             self._forward_media(m["chat_jid"], m["message_id"], res)
-
-    def _offline_answer(self, q: str) -> Reply:
-        svc = self.svc
-        hits = []
-        chat_jid = None
-        for w in re.findall(r"[֐-׿\w]{2,}", q):
-            cands = svc.store.find_chat(w) if len(w) >= 3 else []
-            if len(cands) == 1:
-                chat_jid = cands[0]["jid"]
-                q2 = q.replace(w, " ")
-                hits = svc.search.search(q2, chat_jid=chat_jid, limit=PAGE)
-                break
-        if not hits:
-            hits = svc.search.search(q, limit=PAGE)
-        ai_note = "\n_(ללא AI - חיפוש מקומי. להפעלה: *הפעילי AI*)_" if not svc.settings.get("ai_consent") else \
-            "\n_(ה-AI לא זמין כרגע - חיפוש מקומי)_"
-        if not hits:
-            return Reply(f"🤔 לא מצאתי מידע על זה בצ'אטים המורשים.{ai_note}\nנסה *חפשי* + מילת מפתח, או *תפריט*.")
-        lines = ["🔎 *הנה מה שמצאתי:*"]
-        items = []
-        for i, h in enumerate(hits, 1):
-            lines.append(f"{i}. *{h.chat_name}* · {h.sender_name} · {fmt_when(h.ts, svc.tz)}\n   {short(h.snippet, 120)}")
-            items.append(MenuItem(short(h.chat_name, 24), "msg", {"chat_jid": h.chat_jid, "message_id": h.ref_id}))
-        lines.append(ai_note.strip())
-        return Reply("\n".join(lines), items)
 
     def _summarize(self, chat_jid: str, st: ConvState, res: Result) -> None:
         svc = self.svc
