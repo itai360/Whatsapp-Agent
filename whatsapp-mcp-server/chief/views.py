@@ -13,8 +13,8 @@ from typing import TYPE_CHECKING
 from . import invoices as inv
 from .conversation import MenuItem
 from .extraction import short
-from .hebrew import to
-from .readable import describe, fmt_due, quote_line, when_bits
+from .hebrew import frm, to
+from .readable import describe, fmt_due, media_name, quote_line, when_bits
 from .tasks import PRIORITY_HE, STATUS_HE, Task
 from .timeutil import (
     HEB_WEEKDAYS,
@@ -338,13 +338,14 @@ def documents_view(svc: "AgentService", chat_jid: str | None = None, query: str 
     lines = ["📎 *קבצים אחרונים*"]
     items = []
     for i, m in enumerate(docs, 1):
-        label = m.filename or _media_he(m.media_type)
+        name = media_name(m, icon=False)
+        where = f" (בקבוצה {m.chat_name})" if m.chat_jid.endswith("@g.us") and m.chat_name else ""
         info = svc.media.text_of(m.id, m.chat_jid)
         extra = ""
         if info and info.get("status") == "done" and info.get("text"):
             extra = f"\n   _{short(info['text'], 70)}_"
-        lines.append(f"{i}. *{label}* · {m.who} · {m.chat_name} · {fmt_when(m.ts, svc.tz)}{extra}")
-        items.append(MenuItem(short(label, 24), "send_media", {"chat_jid": m.chat_jid, "message_id": m.id}))
+        lines.append(f"{i}. *{name}* {frm(m.who)}{where} · {fmt_when(m.ts, svc.tz)}{extra}")
+        items.append(MenuItem(short(name, 24), "send_media", {"chat_jid": m.chat_jid, "message_id": m.id}))
     lines += [SEP, "השיבי מספר כדי שאשלח לך את הקובץ לכאן"]
     return "\n".join(lines), items
 
@@ -365,7 +366,7 @@ def settings_view(svc: "AgentService") -> tuple[str, list[MenuItem]]:
         f"✂️ מצב קצר: {'פעיל' if s.get('short_mode') else 'כבוי'}",
         f"🗄️ שמירת הודעות: {'הכל' if not ret else str(ret) + ' יום'}",
         f"🧠 AI חיצוני: {ai}",
-        f"🔐 קוד PIN: {'מוגדר' if s.has_pin() else 'לא מוגדר (chief pin set)'}",
+        f"🔐 קוד PIN לפעולות רגישות: {'מוגדר' if s.has_pin() else 'עוד לא הוגדר (מגדירים פעם אחת מהמחשב)'}",
         "",
         "1. 🔐 הרשאות צ'אטים",
         "2. 🆕 צ'אטים ממתינים להרשאה",

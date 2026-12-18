@@ -27,6 +27,7 @@ from .hebrew import frm, to
 from .memory import KIND_HE
 from .nlu import Intent, parse
 from .permissions import LABELS_HE
+from .readable import clean, label, media_name
 from .snd import SndError
 from .tasks import HE_TO_STATUS, OPEN_STATUSES, STATUS_HE
 from .timeutil import fmt_age, fmt_time, fmt_when, local_now, now_ts, start_of_local_day
@@ -51,6 +52,9 @@ STATE_CHANGING = {
 SND_NO_URL = ("🗂️ כדי לחבר את SND צריך פעם אחת להגדיר את כתובת האפליקציה במחשב:\n"
               "בקובץ `.env` הוסיפי שורה `SND_URL=https://...` (הכתובת שבה את נכנסת ל-SND), "
               "ואז `docker compose up -d`.")
+
+
+FREE_TEXT_WAITS = ("draft_text", "edit_text", "remind_when")  # the next free text answers the question
 
 
 @dataclass
@@ -140,6 +144,9 @@ class Router:
 
         # ---- pending free-text answers (draft text, reminder text, ...) ----------------------
         pend = st.pending_action()
+        if pend.get("action") in FREE_TEXT_WAITS and n not in ("ask", "cancel"):
+            # she moved on to another command: a later question must not become the draft / reminder text
+            st.pending, pend = {}, {}
         if pend and n == "ask":
             if pend.get("action") == "draft_text":
                 st.pending = {}
@@ -1130,12 +1137,12 @@ class Router:
         if not t.is_open and (ver is not None or status in ("done", "dismissed")):
             # closed in the meantime (automatically, from another menu or via MCP): a stale
             # button must not overwrite that decision
-            return res.replies.append(Reply(f"ℹ️ הפריט \"{short(t.title, 40)}\" כבר סומן בינתיים כ*{STATUS_HE[t.status]}*. לא שיניתי."))
+            return res.replies.append(Reply(f"ℹ️ \"{label(t, 50)}\" כבר סומן בינתיים כ*{STATUS_HE[t.status]}*. לא שיניתי."))
         svc.tasks.set_status(task_id, status)
         if status == "dismissed":
             svc.notifier.mute("task", str(task_id))
         icon = {"done": "✅", "dismissed": "🔕", "in_progress": "🔧"}.get(status, "📌")
-        msg = f"{icon} \"{short(t.title, 50)}\" - *{STATUS_HE[status]}*"
+        msg = f"{icon} *{STATUS_HE[status]}*: {label(t, 60)}"
         if status == "dismissed":
             msg += "\nלא אזכיר את זה שוב."
         if status in ("done", "dismissed"):
@@ -1148,8 +1155,8 @@ class Router:
         if not t:
             return res.replies.append(Reply("הפריט כבר לא קיים."))
         svc.tasks.update(task_id, actor="system", snoozed_until=until)
-        svc.reminders.add(f"{t.title}", until, task_id=task_id, chat_jid=t.chat_jid)
-        res.replies.append(Reply(f"⏰ אזכיר לך {fmt_when(until, svc.tz)}: {short(t.title, 60)}"))
+        svc.reminders.add(label(t, 100), until, task_id=task_id, chat_jid=t.chat_jid)
+        res.replies.append(Reply(f"⏰ אזכיר לך {fmt_when(until, svc.tz)}: {label(t, 60)}"))
 
     def _remind(self, arg: str, st: ConvState, res: Result) -> None:
         svc = self.svc
@@ -1270,7 +1277,7 @@ class Router:
             if r.used_ai:
                 return self._agent_reply(r, st, res)
         st.pending = {"action": "draft_text", "jid": jid, "name": cname, "task_id": task_id, "expires": now_ts() + 900}
-        res.replies.append(Reply(f"✍️ מה לכתוב {to(cname)}? כתבי את הנוסח ואכין טיוטה לאישור."))
+        res.replies.append(Reply(f"✍️ מה לכתוב {to(cname)}? כתבי את הנוסח ואכין טיוטה לאישור (או *בטלי*)."))
 
     def _approve(self, code: str, res: Result) -> None:
         svc = self.svc
@@ -1282,7 +1289,7 @@ class Router:
             if d and d.task_id:
                 t = svc.tasks.get(d.task_id)
                 if t and t.is_open:
-                    msg += f"\nלסמן את \"{short(t.title, 40)}\" כטופל? *סמני כבוצע*"
+                    msg += f"\nלסמן את \"{label(t, 50)}\" כטופל? כתבי *סמני כבוצע*"
                     st = svc.conv.load()
                     st.set_focus("task", t.id, short(t.title, 40), t.chat_jid)
                     svc.conv.save(st)
@@ -1537,14 +1544,17 @@ class Router:
         open_t = svc.tasks.list(chat_jid=chat_jid, limit=10)
         docs = [m for m in msgs if m.media_type]
         mine = sum(1 for m in msgs if m.is_from_me)
-        lines = [f"🧾 *סיכום {name}* (7 ימים, ללא AI)", f"💬 {len(msgs)} הודעות ({mine} שלך)"]
+        lines = [f"🧾 *סיכום השיחה עם {name}* · 7 הימים האחרונים",
+                 f"💬 {len(msgs)} הודעות" + (f" ({mine} שלך)" if mine else "")]
         if msgs:
-            lines.append(f"🕒 אחרונה: {fmt_when(msgs[0].ts, svc.tz)} - {msgs[0].who}: \"{short(msgs[0].content, 80)}\"")
+            last = msgs[0]
+            what = f"\"{clean(last.content, 80)}\"" if (last.content or "").strip() else media_name(last)
+            lines.append(f"🕒 הודעה אחרונה {fmt_when(last.ts, svc.tz)}, {frm(last.who)}: {what}")
         if open_t:
-            lines.append("*פתוח:*")
-            lines += [f"• {short(t.title, 70)}" for t in open_t[:5]]
+            lines.append("*מה עוד פתוח:*")
+            lines += [f"• {label(t, 70)}" for t in open_t[:5]]
         if docs:
-            lines.append(f"📎 {len(docs)} קבצים: " + ", ".join(m.filename or m.media_type for m in docs[:4]))
+            lines.append(f"📎 {len(docs)} קבצים: " + ", ".join(media_name(m, icon=False) for m in docs[:4]))
         lines.append("_לסיכום חכם הפעילי AI: *הפעילי AI*_")
         res.replies.append(Reply("\n".join(lines), [MenuItem("💬 הציגי את השיחה", "show_chat", {"chat_jid": chat_jid})]))
 
@@ -1614,7 +1624,7 @@ class Router:
         lines = ["📎 *איזה קובץ?*"]
         items = []
         for i, (_, d) in enumerate(ranked[:PAGE], 1):
-            lines.append(f"{i}. {d.filename or d.media_type} · {d.who} · {fmt_when(d.ts, svc.tz)}")
+            lines.append(f"{i}. {media_name(d)} {frm(d.who)} · {fmt_when(d.ts, svc.tz)}")
             items.append(MenuItem(short(d.filename or d.media_type, 24), "send_media", {"chat_jid": d.chat_jid, "message_id": d.id}))
         res.replies.append(Reply("\n".join(lines), items))
 
@@ -1623,7 +1633,8 @@ class Router:
         m = svc.store.message(message_id, chat_jid)
         if not m or not m.media_type:
             return res.replies.append(Reply("הקובץ לא זמין (ייתכן שהצ'אט הוסתר)."))
-        res.replies.append(Reply(f"📎 {m.filename or m.media_type} · {frm(m.who)} · {m.chat_name} · {fmt_when(m.ts, svc.tz)}",
+        where = f" (בקבוצה {m.chat_name})" if m.chat_jid.endswith("@g.us") and m.chat_name != m.who else ""
+        res.replies.append(Reply(f"{media_name(m)} {frm(m.who)}{where} · {fmt_when(m.ts, svc.tz)}",
                                  media={"chat_jid": chat_jid, "message_id": message_id}, kind="file"))
 
     def _owner_file(self, inb: Inbound, st: ConvState, res: Result) -> None:

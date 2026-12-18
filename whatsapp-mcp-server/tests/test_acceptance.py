@@ -100,7 +100,7 @@ def test_06_blocked_task_flags_project_risk(make_svc):
     h.svc.tasks.set_status(a, "blocked")
     h.svc.tick()
     [risk] = _notes(h, "project_risk")
-    assert "סיכון לעיכוב" in risk["text"] and "וילה הרצליה" in risk["text"] and "תלויות בה: 1" in risk["text"]
+    assert "עלול להתעכב" in risk["text"] and "וילה הרצליה" in risk["text"] and "עוד דבר אחד מחכה לזה" in risk["text"]
     h.svc.tick()
     assert len(_notes(h, "project_risk")) == 1  # once
     assert "פרויקט אחד בסיכון לעיכוב" in h.say("דשבורד")

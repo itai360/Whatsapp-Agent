@@ -30,6 +30,7 @@ from .design import (
 )
 from .extraction import short
 from .permissions import OWNER_NOTES
+from .readable import label
 from .snd import meeting_ts
 from .timeutil import (
     local_date_str,
@@ -209,10 +210,10 @@ class Meetings:
                       *[f"• {c['item']}{(' ב' + c['space']) if c['space'] else ''}: \"{short(c['request'], 60)}\""
                         for c in req[:4]]]
         if d["waiting"]:
-            lines += ["", "*⏳ מחכה מהם:*", *[f"• {short(t.title, 60)}" for t in d["waiting"][:4]]]
+            lines += ["", "*⏳ מחכה מהם:*", *[f"• {label(t, 60)}" for t in d["waiting"][:4]]]
         mine = d["overdue"] + [t for t in d["tasks"] if t not in d["overdue"]]
         if mine:
-            lines += ["", "*📌 עלייך:*", *[("⚠️ " if t in d["overdue"] else "• ") + short(t.title, 60) for t in mine[:4]]]
+            lines += ["", "*📌 עלייך:*", *[("⚠️ " if t in d["overdue"] else "• ") + label(t, 60) for t in mine[:4]]]
         if d["finance"]:
             lines.append(f"\n💰 {len(d['finance'])} פריטים כספיים פתוחים בפרויקט")
         over = self._rounds_over(p, d["rounds"])

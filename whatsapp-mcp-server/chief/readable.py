@@ -107,7 +107,7 @@ def when_bits(t: Task, tz: ZoneInfo) -> list[str]:
     if t.kind in ("followup", "quote", "client_wait"):
         bits.append(f"כבר {fmt_age(now_ts() - t.waiting_since)}")
     if t.due_at:
-        bits.append(f"⚠️ המועד עבר ({fmt_due(t.due_at, tz)})" if t.due_at < now_ts() else f"⏰ עד {fmt_due(t.due_at, tz)}")
+        bits.append(due_bit(t, tz))
     return bits
 
 
@@ -118,3 +118,36 @@ def quote_line(label: str, quote: str, n: int = 110, indent: str = "   ") -> str
         return f"{indent}{short(quote, n)}"
     q = clean(quote, n)
     return f"{indent}{label}: \"{q}\"" if label else f"{indent}\"{q}\""
+
+
+def label(t: Task, n: int = 70) -> str:
+    """One line for compact lists: the sentence, and what it is about when there is room."""
+    headline, _lbl, quote = describe(t)
+    if headline == t.title or not quote or quote.startswith("📎") or n - len(headline) < 25:
+        return short(headline, n)
+    return f"{headline}: \"{clean(quote, n - len(headline) - 4)}\""
+
+
+def due_bit(t: Task, tz: ZoneInfo) -> str:
+    if not t.due_at:
+        return ""
+    return f"⚠️ המועד עבר ({fmt_due(t.due_at, tz)})" if t.due_at < now_ts() else f"⏰ עד {fmt_due(t.due_at, tz)}"
+
+
+def count(n: int, one: str, many: str) -> str:
+    """'דבר אחד' / '3 דברים' - empty for zero. many may hold {n} where the number goes elsewhere."""
+    if not n:
+        return ""
+    if n == 1:
+        return one
+    return many.format(n=n) if "{n}" in many else f"{n} {many}"
+
+
+def media_name(m, icon: bool = True) -> str:
+    """'🎙️ הקלטה' for a voice note, '📎 plan.pdf' for a file - never a raw 'voice.ogg' or 'audio'."""
+    if m.media_type == "audio":
+        return "🎙️ הקלטה" if icon else "הקלטה"
+    name = m.filename or {"image": "תמונה", "video": "סרטון"}.get(m.media_type, "קובץ")
+    if not icon:
+        return name
+    return {"image": "🖼️", "video": "🎬"}.get(m.media_type, "📎") + " " + name

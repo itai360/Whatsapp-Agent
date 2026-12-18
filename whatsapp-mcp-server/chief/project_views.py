@@ -12,6 +12,7 @@ from .extraction import short
 from .hebrew import to
 from .projects import STAGES
 from .projects import STATUS_HE as PROJECT_HE
+from .readable import clean, describe, label
 from .timeutil import fmt_age, fmt_date, now_ts
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -69,13 +70,13 @@ def project_card(svc: AgentService, pid: int) -> tuple[str, list[MenuItem]]:
         lines.append("אין עדיין מספיק מידע על הפרויקט הזה כדי לומר.\n"
                      "כדי שאדע יותר: *שייכי את* (שם הצ'אט) *לפרויקט " + p["name"] + "*")
     if d["overdue"]:
-        lines.append(f"⚠️ באיחור ({len(d['overdue'])}): " + "; ".join(short(t.title, 40) for t in d["overdue"][:3]))
+        lines.append(f"⚠️ באיחור ({len(d['overdue'])}): " + "; ".join(label(t, 45) for t in d["overdue"][:3]))
     if d["tasks"]:
-        lines.append(f"✅ משימות שלך ({len(d['tasks'])}): " + "; ".join(short(t.title, 40) for t in d["tasks"][:3]))
+        lines.append(f"✅ משימות שלך ({len(d['tasks'])}): " + "; ".join(label(t, 45) for t in d["tasks"][:3]))
     if d["waiting"]:
-        lines.append(f"⏳ ממתינה לאחרים ({len(d['waiting'])}): " + "; ".join(short(t.title, 40) for t in d["waiting"][:3]))
+        lines.append(f"⏳ את מחכה לאחרים ({len(d['waiting'])}): " + "; ".join(label(t, 45) for t in d["waiting"][:3]))
     if d["blocked"]:
-        lines.append(f"🚧 חסום ({len(d['blocked'])}): " + "; ".join(short(t.title, 40) for t in d["blocked"][:2]))
+        lines.append(f"🚧 חסום ({len(d['blocked'])}): " + "; ".join(label(t, 45) for t in d["blocked"][:2]))
     if d["changes"]:
         lines.append(f"✏️ שינויים פתוחים: {len(d['changes'])}"
                      + (f" · ❓ לבירור {len(clarify)}" if clarify else "")
@@ -126,17 +127,18 @@ def project_card(svc: AgentService, pid: int) -> tuple[str, list[MenuItem]]:
 
 def _next_step(d: dict, clarify: list, pending: list) -> str:
     if d["overdue"]:
-        return f"לטפל ב\"{short(d['overdue'][0].title, 50)}\" (באיחור)"
+        return f"{describe(d['overdue'][0])[0]} - ⚠️ המועד עבר"
     if clarify:
         c = clarify[0]
         return f"לברר עם {c['requested_by'] or 'הלקוח'} את {c['item']}" + (f" ב{c['space']}" if c["space"] else "")
     mine = [t for t in d["tasks"] if t.kind in ("followup", "quote")]
     if mine:
-        return f"לענות {to(mine[0].person_name or mine[0].chat_name)}: \"{short(mine[0].title, 40)}\""
+        m = mine[0]
+        return f"לענות {to(m.person_name or m.chat_name)}" + (f": \"{clean(m.quote, 50)}\"" if m.quote and not m.quote.startswith("📎") else "")
     if pending:
         return f"לאשר או לדחות {len(pending)} בקשות שינוי"
     if d["tasks"]:
-        return short(d["tasks"][0].title, 60)
+        return label(d["tasks"][0], 60)
     if d["waiting"]:
         w = d["waiting"][0]
         return f"לבדוק מול {w.person_name or w.chat_name} ({fmt_age(now_ts() - w.waiting_since)} בהמתנה)"

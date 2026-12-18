@@ -12,6 +12,7 @@ from .extraction import short
 from .finance import KIND_HE, KIND_ICON, money, money_vat
 from .leads import STATUS_HE as LEAD_HE
 from .leads import call_offer, first_reply
+from .readable import due_bit, fmt_due, label
 from .timeutil import (
     HEB_WEEKDAYS,
     fmt_age,
@@ -43,7 +44,8 @@ def _fin_line(svc, f: dict, n: int) -> str:
     if f["kind"] in ("quote_in", "quote_out") and f["version"] > 1:
         bits.append(f"גרסה {f['version']}")
     if f["due_at"]:
-        bits.append(("⚠️ באיחור " if f["due_at"] < now_ts() else "") + fmt_when(f["due_at"], svc.tz))
+        when = fmt_due(f["due_at"], svc.tz)
+        bits.append(f"⚠️ המועד עבר ({when})" if f["due_at"] < now_ts() else f"⏰ עד {when}")
     dev = svc.finance.deviation(f)
     if dev:
         bits.append(f"⚠️ +{round(dev * 100)}% מההצעה")
@@ -79,7 +81,7 @@ def finance_view(svc: AgentService, pid: int | None, kinds: tuple | None = None)
         lines += ["", "⏳ *הצעות שביקשת ועוד לא הגיעו*"]
         for t in missing[:6]:
             items.append(MenuItem(short(t.title, 24), "task", {"task_id": t.id}, ver=t.updated_at))
-            lines.append(f"{len(items)}. {short(t.title, 50)} · {fmt_age(now_ts() - t.waiting_since)}")
+            lines.append(f"{len(items)}. {label(t, 60)} · כבר {fmt_age(now_ts() - t.waiting_since)}")
     tot = fin.totals(pid)
     if tot["collect"] or tot["pay"]:
         lines += ["", f"סה\"כ לגבות: *{money(tot['collect'])}* · לשלם: *{money(tot['pay'])}*"
@@ -175,7 +177,8 @@ def review_view(svc: AgentService) -> tuple[str, list[MenuItem]]:
     overdue = svc.tasks.list(due_before=now, domain=B, limit=20)
     local = to_local(now, svc.tz)
     lines = [f"📊 *סקירה עסקית שבועית* · {local:%d/%m}",
-             "", f"✅ נסגרו השבוע: *{closed}* · 📋 פתוחות: *{counts['all_open']}* · ⚠️ באיחור: *{len(overdue)}*"]
+             "", f"✅ השבוע נסגרו *{closed}* · 📋 עוד פתוחים *{counts['all_open']}*"
+             + (f" (⚠️ *{len(overdue)}* מהם עבר המועד)" if overdue else "")]
     items: list[MenuItem] = []
     projects = svc.projects.list(statuses=("active",))
     if projects:
@@ -212,7 +215,7 @@ def review_view(svc: AgentService) -> tuple[str, list[MenuItem]]:
         lines += ["", "*➡️ לשבוע הבא*"]
         for t in nxt[:4]:
             items.append(MenuItem(short(t.title, 24), "task", {"task_id": t.id}, ver=t.updated_at))
-            lines.append(f"{len(items)}. {short(t.title, 60)}" + (f" · {fmt_when(t.due_at, svc.tz)}" if t.due_at else ""))
+            lines.append(f"{len(items)}. {label(t, 60)}" + (f" · {due_bit(t, svc.tz)}" if t.due_at else ""))
     lines += ["", "השיבי מספר לפרטים · סוף שבוע נעים 🌿"]
     return "\n".join(lines), items
 
@@ -228,19 +231,20 @@ def week_plan_lines(svc: AgentService, items: list[MenuItem]) -> list[str]:
         for m in meets[:6]:
             lt = to_local(m["start"], svc.tz)
             lines.append(f"• {HEB_WEEKDAYS[heb_weekday_index(lt)]} {lt:%H:%M} {short(m['title'], 40)}")
-    due = svc.tasks.list(due_before=end, domain=B, limit=20)
+    shown = {i.args.get("task_id") for i in items}  # the weekly digest already listed some of them above
+    due = [t for t in svc.tasks.list(due_before=end, domain=B, limit=20) if t.id not in shown]
     if due:
         lines += ["", f"*⏰ דדליינים ובאיחור ({len(due)})*"]
         for t in due[:6]:
             items.append(MenuItem(short(t.title, 24), "task", {"task_id": t.id}, ver=t.updated_at))
-            lines.append(f"{len(items)}. {short(t.title, 50)} · {fmt_when(t.due_at, svc.tz)}")
+            lines.append(f"{len(items)}. {label(t, 55)} · {due_bit(t, svc.tz)}")
     money_rows = [f for f in svc.finance.items(kinds=("payment_due", "delivery", "installation", "order"))
                   if f["due_at"] and f["due_at"] < end]
     if money_rows:
         lines += ["", "*💳 תשלומים ואספקות*"]
         for f in money_rows[:6]:
             items.append(MenuItem(short(f["counterparty"], 24), "fin_item", {"fin_id": f["id"]}))
-            lines.append(f"{len(items)}. {KIND_ICON[f['kind']]} {f['counterparty']} · {fmt_when(f['due_at'], svc.tz)}"
+            lines.append(f"{len(items)}. {KIND_ICON[f['kind']]} {f['counterparty']} · {fmt_due(f['due_at'], svc.tz)}"
                          + (f" · {money(f['amount'])}" if f["amount"] else ""))
     from .project_views import _next_step
 
@@ -259,7 +263,7 @@ def week_plan_lines(svc: AgentService, items: list[MenuItem]) -> list[str]:
             lines.append(f"{len(items)}. *{p['name']}*: {s}")
     personal = svc.tasks.list(domain="personal", due_before=end, limit=10)
     if personal:
-        lines += ["", f"*🏠 אישי ({len(personal)})*"] + [f"• {short(t.title, 50)}" for t in personal[:4]]
+        lines += ["", f"*🏠 אישי ({len(personal)})*"] + [f"• {label(t, 50)}" + (f" · {due_bit(t, svc.tz)}" if t.due_at else "") for t in personal[:4]]
     return lines
 
 

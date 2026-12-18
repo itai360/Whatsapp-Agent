@@ -69,3 +69,40 @@ def test_alert_says_what_to_do(make_svc):
     out = h.all_text()
     assert "מה לעשות? השיבי מספר:" in out and "✍️ נסחי תשובה" in out and "🔕 אל תזכירי שוב" in out
     assert "תזכיר מחר" not in out  # the same feminine commands as everywhere else
+
+
+def test_stale_what_to_write_question_does_not_capture_later_questions(make_svc):
+    h = make_svc(seeded=False)
+    _chat(h, CLIENT, "נועה")
+    drafts = "SELECT COUNT(1) FROM approvals WHERE recipient_jid = ?"
+    assert "מה לכתוב לנועה" in h.say("נסחי תשובה לנועה")
+    h.say("משימות")  # she moved on
+    h.say("מה נועה אמרה על הלוגו?")
+    assert h.svc.db.scalar(drafts, (CLIENT,), 0) == 0  # a question is not a reply to Noa
+    h.say("נסחי תשובה לנועה")
+    h.say("היי נועה, מצרפת את הקובץ")  # answered right away: this is the draft
+    assert h.svc.db.scalar(drafts, (CLIENT,), 0) == 1
+
+
+def test_lists_and_alerts_use_plain_words(make_svc):
+    from types import SimpleNamespace
+
+    from chief.readable import label, media_name
+
+    h = make_svc(seeded=False)
+    _chat(h, CLIENT, "נועה")
+    tid, _ = h.svc.tasks.create("לענות לנועה: @אתה מה עם הלוגו?", "followup", person_name="נועה", chat_jid=CLIENT,
+                                chat_name="נועה", quote="@אתה מה עם הלוגו?", merge=False)
+    t = h.svc.tasks.get(tid)
+    assert label(t) == 'נועה מחכה לתשובה ממך: "מה עם הלוגו?"'
+    assert media_name(SimpleNamespace(media_type="audio", filename="voice.ogg")) == "🎙️ הקלטה"
+    assert media_name(SimpleNamespace(media_type="document", filename="תוכנית.pdf")) == "📎 תוכנית.pdf"
+
+
+def test_weekly_digest_lists_each_item_once(h):
+    from chief import digest
+
+    text, items = digest.weekly(h.svc)
+    ids = [i.args["task_id"] for i in items if "task_id" in i.args]
+    assert ids and len(ids) == len(set(ids))  # the week plan part skips what the digest already listed
+    assert "השבוע" in text and "1 מהם" not in text

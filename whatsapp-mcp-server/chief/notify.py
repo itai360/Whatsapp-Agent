@@ -10,9 +10,8 @@ from __future__ import annotations
 import json
 
 from .db import Database
-from .extraction import short
 from .hebrew import frm
-from .readable import clean, describe, fmt_due, quote_line
+from .readable import clean, count, describe, fmt_due, label, quote_line
 from .settings import Settings
 from .tasks import Tasks
 from .timeutil import (
@@ -188,11 +187,12 @@ class Notifier:
             others = [o for o in self.tasks.list(project_id=t.project_id, limit=200) if o.id != t.id]
             deps = [o for o in others if o.id in self._dependents(t.id)]
             dated = sorted(o.due_at for o in [t, *others] if o.due_at and o.due_at >= ts - 86400)
-            lines = [f"⚠️ *סיכון לעיכוב · {p['name']}*", f"🚧 \"{short(t.title, 80)}\" תקועה"]
+            lines = [f"⚠️ *{p['name']} עלול להתעכב*", f"🚧 נתקע: {label(t, 80)}"]
             if deps:
-                lines.append(f"🔗 תלויות בה: {len(deps)} משימות - " + "; ".join(short(o.title, 40) for o in deps[:2]))
+                lines.append("🔗 " + count(len(deps), "עוד דבר אחד מחכה לזה", "עוד {n} דברים מחכים לזה") + ": "
+                             + "; ".join(label(o, 40) for o in deps[:2]))
             if dated:
-                lines.append(f"📅 המועד הקרוב בפרויקט: {fmt_when(dated[0], self.tz)}")
+                lines.append(f"📅 המועד הקרוב בפרויקט: {fmt_due(dated[0], self.tz)}")
             self.add("project_risk", "\n".join(lines), f"project_risk:{t.id}:{t.updated_at}", task_id=t.id,
                      chat_jid=t.chat_jid, level="high")
 

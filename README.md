@@ -170,7 +170,7 @@ The agent service must be running for search indexing, media downloads and draft
 
 ## What was tested
 
-Automated (253 Python tests, Go tests), all against synthetic data and the mock provider:
+Automated (256 Python tests, Go tests), all against synthetic data and the mock provider:
 
 - approvals: HMAC known-answer shared with the Go bridge, single use, expiry, wrong-code lock, supersede on edit, policy re-check at send time, forged / tampered approvals rejected
 - privacy: a canary secret in a hidden chat never appears in replies, search, digests, MCP tool output or AI model context; hiding purges derived data; never-store deletes raw data; PIN-gated widening; retention

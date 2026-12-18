@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING
 from .conversation import MenuItem
 from .extraction import short
 from .hebrew import frm
-from .readable import clean
+from .readable import clean, count, media_name
 from .tasks import Task
 from .timeutil import (
     HEB_WEEKDAYS,
@@ -44,14 +44,6 @@ def _section(svc, title: str, tasks: list[Task], items: list[MenuItem], lines: l
         lines.append(task_line(t, svc, len(items)))
     if len(tasks) > limit:
         lines.append(f"   ➕ עוד {len(tasks) - limit}")
-
-
-def _count(n: int, one: str, many: str) -> str:
-    if not n:
-        return ""
-    if n == 1:
-        return one
-    return many.format(n=n) if "{n}" in many else f"{n} {many}"
 
 
 def daily(svc: AgentService, short_mode: bool | None = None) -> tuple[str, list[MenuItem]]:
@@ -137,14 +129,14 @@ def daily(svc: AgentService, short_mode: bool | None = None) -> tuple[str, list[
         if docs:
             lines += ["", f"*📎 קבצים חדשים ({len(docs)})*"]
             for m in docs[:limit]:
-                what = "🎙️ הקלטה" if m.media_type == "audio" else f"📎 {m.filename or 'קובץ'}"
+                what = media_name(m)
                 where = f" (בקבוצה {m.chat_name})" if m.is_group and m.chat_name else ""
                 lines.append(f"• {what} {frm(m.who)}{where}")
     if not items and not meetings and not life:
         lines += ["", "אין משהו פתוח שדורש אותך כרגע ✨"]
-    gist = [x for x in (_count(len(today), "דבר אחד לטיפול היום", "דברים לטיפול היום"),
-                        _count(len(waiting), "אדם אחד מחכה לתשובה ממך", "אנשים מחכים לתשובה ממך"),
-                        _count(len(others), "את מחכה לאדם אחד", "את מחכה ל-{n} אנשים")) if x]
+    gist = [x for x in (count(len(today), "דבר אחד לטיפול היום", "דברים לטיפול היום"),
+                        count(len(waiting), "אדם אחד מחכה לתשובה ממך", "אנשים מחכים לתשובה ממך"),
+                        count(len(others), "את מחכה לאדם אחד", "את מחכה ל-{n} אנשים")) if x]
     if gist:
         lines[summary_at:summary_at] = ["", " · ".join(gist)]
     reminders = svc.db.query("SELECT text, due_at FROM reminders WHERE status = 'pending' AND due_at < ? ORDER BY due_at",
@@ -173,7 +165,11 @@ def weekly(svc: AgentService) -> tuple[str, list[MenuItem]]:
     conn = connection_line(svc)
     if not conn.startswith("🟢 מחובר"):
         lines.append(conn)
-    lines += ["", f"📥 נפתחו {created} פריטים · ✅ נסגרו {closed} ({auto_closed} אוטומטית)"]
+    added = count(created, "נוסף דבר אחד חדש", "נוספו {n} דברים חדשים") or "לא נוסף שום דבר חדש"
+    done = count(closed, "נסגר דבר אחד", "נסגרו {n} דברים") or "עוד לא נסגר שום דבר"
+    if auto_closed:
+        done += " (סגרתי אותו לבד)" if closed == 1 else f" ({auto_closed} מהם סגרתי לבד)"
+    lines += ["", f"📥 השבוע {added} · ✅ {done}"]
     items: list[MenuItem] = []
     still = svc.tasks.list(kinds=("followup", "quote"), waiting_longer_than=3 * 86400, limit=20)
     _section(svc, "⏳ עדיין מחכים לך (מעל 3 ימים)", still, items, lines, PER_SECTION)
